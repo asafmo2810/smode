@@ -1,6 +1,6 @@
 import { UpstreamToolInfo } from "../upstream/manager.js";
 
-export type SearchMode = "bm25" | "embedding" | "nli" | "laya";
+export type SearchMode = "bm25" | "embedding" | "hybrid" | "nli" | "laya";
 
 export interface RankedTool {
   tool: UpstreamToolInfo;

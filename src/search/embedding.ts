@@ -139,6 +139,36 @@ export class EmbeddingSearchBackend implements SearchBackend {
     return vec;
   }
 
+  private async ensureToolEmbeddings(tools: UpstreamToolInfo[]): Promise<void> {
+    for (const tool of tools) {
+      const key = `${tool.server}::${tool.name}::${tool.description}`;
+      if (!this.toolEmbeddings.has(key)) {
+        this.toolEmbeddings.set(key, await this.embedText(formatToolForSemanticSearch(tool)));
+      }
+    }
+  }
+
+  async rankSemanticOnly(tools: UpstreamToolInfo[], query: string): Promise<RankedTool[]> {
+    await this.init();
+    if (!query.trim()) {
+      return tools.map((tool) => ({ tool, score: 1 }));
+    }
+
+    const qVec = await this.embedText(query);
+    await this.ensureToolEmbeddings(tools);
+
+    return tools
+      .map((tool) => {
+        const key = `${tool.server}::${tool.name}::${tool.description}`;
+        const tVec = this.toolEmbeddings.get(key)!;
+        return {
+          tool,
+          score: Math.max(0, cosineDot(qVec, tVec)),
+        };
+      })
+      .sort((a, b) => b.score - a.score);
+  }
+
   async rank(tools: UpstreamToolInfo[], query: string, limit: number): Promise<RankedTool[]> {
     await this.init();
     if (!query.trim()) {
@@ -146,14 +176,7 @@ export class EmbeddingSearchBackend implements SearchBackend {
     }
 
     const qVec = await this.embedText(query);
-
-    // Precompute & cache tool embeddings lazily
-    for (const tool of tools) {
-      const key = `${tool.server}::${tool.name}::${tool.description}`;
-      if (!this.toolEmbeddings.has(key)) {
-        this.toolEmbeddings.set(key, await this.embedText(formatToolForSemanticSearch(tool)));
-      }
-    }
+    await this.ensureToolEmbeddings(tools);
 
     const bm25Scores = new Map<string, number>();
     const bm25Ranked = rankToolsBm25(tools, query);

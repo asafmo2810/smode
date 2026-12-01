@@ -56,10 +56,10 @@ Usage:
   smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--dry-run]
   smode disable [--client ...] [--scope all|project|global] [--dry-run]
   smode status [--scope all|project|global]
-  smode serve --registry <path> [--search-mode bm25|embedding|nli|laya] [--laya-url <url>]
+  smode serve --registry <path> [--search-mode bm25|embedding|hybrid|nli|laya] [--laya-url <url>]
   smode laya-daemon [--port 4848]
   smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
-  smode bench-search [--suite standard|hard] [--modes bm25,embedding,nli,laya] [--tool-count 100] [--laya-url <url>] [--out <dir>]
+  smode bench-search [--suite standard|hard] [--modes bm25,embedding,hybrid,nli,laya] [--tool-count 100] [--laya-url <url>] [--out <dir>]
 
 Examples:
   smode scan
@@ -92,11 +92,12 @@ async function main(): Promise<void> {
     if (
       modeRaw !== "bm25" &&
       modeRaw !== "embedding" &&
+      modeRaw !== "hybrid" &&
       modeRaw !== "nli" &&
       modeRaw !== "laya"
     ) {
       throw new Error(
-        `Invalid --search-mode "${modeRaw}". Expected bm25, embedding, nli, or laya.`,
+        `Invalid --search-mode "${modeRaw}". Expected bm25, embedding, hybrid, nli, or laya.`,
       );
     }
     const layaUrl = getFlagValue(args, "--laya-url");

@@ -185,7 +185,7 @@ export async function runSearchBenchmark(opts: {
       : SEARCH_EVAL_CASES;
 
   const modes: SearchMode[] =
-    opts.modes && opts.modes.length > 0 ? opts.modes : ["bm25", "embedding", "nli", "laya"];
+    opts.modes && opts.modes.length > 0 ? opts.modes : ["bm25", "embedding", "hybrid", "nli", "laya"];
   const toolCount = opts.toolCount ?? 100;
   const outDir = opts.outDir ?? path.join(process.cwd(), "benchmarks", "results");
   await mkdir(outDir, { recursive: true });
