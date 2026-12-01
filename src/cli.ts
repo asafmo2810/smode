@@ -3,7 +3,11 @@ import os from "node:os";
 import { ALL_CLIENTS } from "./adapters/index.js";
 import { formatBenchmarkMarkdown } from "./bench/metrics.js";
 import { BenchMode, LiveProvider, runBenchmark } from "./bench/runner.js";
-import { formatSearchComparisonMarkdown, runSearchBenchmark } from "./bench/search-bench.js";
+import {
+  formatSearchComparisonMarkdown,
+  runSearchBenchmark,
+  SearchSuiteName,
+} from "./bench/search-bench.js";
 import { disableSmode, enableSmode, scanConfigs } from "./commands/manage.js";
 import { getDefaultRegistryPath, loadRegistry } from "./registry.js";
 import { SearchMode, startLayaDaemon } from "./search/index.js";
@@ -52,10 +56,10 @@ Usage:
   smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--dry-run]
   smode disable [--client ...] [--scope all|project|global] [--dry-run]
   smode status [--scope all|project|global]
-  smode serve --registry <path> [--search-mode bm25|embedding|reranker|laya] [--laya-url <url>]
+  smode serve --registry <path> [--search-mode bm25|embedding|nli|laya] [--laya-url <url>]
   smode laya-daemon [--port 4848]
   smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
-  smode bench-search [--modes bm25,embedding,reranker,laya] [--tool-count 100] [--laya-url <url>] [--out <dir>]
+  smode bench-search [--suite standard|hard] [--modes bm25,embedding,nli,laya] [--tool-count 100] [--laya-url <url>] [--out <dir>]
 
 Examples:
   smode scan
@@ -88,11 +92,11 @@ async function main(): Promise<void> {
     if (
       modeRaw !== "bm25" &&
       modeRaw !== "embedding" &&
-      modeRaw !== "reranker" &&
+      modeRaw !== "nli" &&
       modeRaw !== "laya"
     ) {
       throw new Error(
-        `Invalid --search-mode "${modeRaw}". Expected bm25, embedding, reranker, or laya.`,
+        `Invalid --search-mode "${modeRaw}". Expected bm25, embedding, nli, or laya.`,
       );
     }
     const layaUrl = getFlagValue(args, "--laya-url");
@@ -121,6 +125,10 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "bench-search") {
+    const suiteRaw = (getFlagValue(args, "--suite") ?? "standard").toLowerCase();
+    if (suiteRaw !== "standard" && suiteRaw !== "hard") {
+      throw new Error(`Invalid --suite "${suiteRaw}". Expected standard or hard.`);
+    }
     const modesRaw = getFlagValue(args, "--modes");
     const modes = modesRaw
       ? (modesRaw
@@ -133,8 +141,9 @@ async function main(): Promise<void> {
     const layaUrl = getFlagValue(args, "--laya-url");
     const outDir = getFlagValue(args, "--out");
 
-    console.log(`Running smode search backend comparison (tools=${toolCount})...`);
+    console.log(`Running smode search backend comparison (suite=${suiteRaw}, tools=${toolCount})...`);
     const { report, jsonPath, mdPath } = await runSearchBenchmark({
+      suite: suiteRaw as SearchSuiteName,
       modes,
       toolCount,
       layaUrl,
