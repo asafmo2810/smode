@@ -13,7 +13,7 @@ async function loadLayaInstance(): Promise<Laya> {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("darwin/x64") || msg.includes("onnxruntime_binding.node")) {
       throw new Error(
-        `Laya requires native onnxruntime-node binaries which are unavailable for macOS Intel (darwin/x64). Use --search-mode embedding or reranker on this host, or run Laya on Apple Silicon / Linux / Windows (${msg}).`,
+        `Laya requires native onnxruntime-node binaries which are unavailable for macOS Intel (darwin/x64). Use --search-mode nli or embedding on this host, or run Laya on Apple Silicon / Linux / Windows (${msg}).`,
       );
     }
     throw err;
