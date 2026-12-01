@@ -289,22 +289,108 @@ function expandQueryTerms(rawQuery: string): Array<{ term: string; weight: numbe
   return Array.from(weighted.entries()).map(([term, weight]) => ({ term, weight }));
 }
 
-export function searchToolCatalog(
+const GENERIC_VERBS = new Set([
+  "list",
+  "get",
+  "create",
+  "update",
+  "delete",
+  "sync",
+  "export",
+  "validate",
+  "search",
+  "fetch",
+  "find",
+  "set",
+  "add",
+  "remove",
+  "run",
+  "check",
+  "tool",
+  "tools",
+  "data",
+  "info",
+  "item",
+  "items",
+]);
+
+/**
+ * Builds a compact, high-level domain capability summary per wrapped MCP server
+ * (~10-15 tokens per server) for injection into MCP `instructions` and `search` description.
+ */
+export function buildServerCapabilitySummary(
   tools: UpstreamToolInfo[],
+  statuses: ServerConnectionStatus[],
+  maxCharsPerServer = 120,
+): string {
+  if (statuses.length === 0) return "";
+  const lines: string[] = [];
+
+  for (const s of statuses) {
+    const serverTools = tools.filter((t) => t.server === s.name);
+    if (serverTools.length === 0) {
+      lines.push(`- ${s.jsName} (${s.status})`);
+      continue;
+    }
+
+    const freq = new Map<string, number>();
+    for (const t of serverTools) {
+      const nameParts = t.name
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length > 2 && !GENERIC_VERBS.has(w) && !/^\d+$/.test(w));
+      const seenInTool = new Set<string>();
+      for (const p of nameParts) {
+        if (seenInTool.has(p)) continue;
+        seenInTool.add(p);
+        freq.set(p, (freq.get(p) ?? 0) + 1);
+      }
+    }
+
+    const topTopics = Array.from(freq.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([word]) => word);
+
+    let topicStr = "";
+    for (const word of topTopics) {
+      const next = topicStr ? `${topicStr}, ${word}` : word;
+      if (next.length > maxCharsPerServer) break;
+      topicStr = next;
+    }
+
+    lines.push(
+      `- ${s.jsName} (${serverTools.length} tools): ${topicStr || serverTools.slice(0, 5).map((t) => t.jsName).join(", ")}`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
+export function rankToolsBm25(
+  tools: UpstreamToolInfo[],
+  rawQuery: string,
+): Array<{ tool: UpstreamToolInfo; score: number }> {
+  const { docs, idf, avgDocLen } = buildToolIndex(tools);
+  const queryTerms = expandQueryTerms(rawQuery);
+  return docs
+    .map((doc) => ({
+      tool: doc.tool,
+      score: scoreDocBm25(doc, queryTerms, idf, avgDocLen),
+    }))
+    .filter((item) => queryTerms.length === 0 || item.score > 0)
+    .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name));
+}
+
+export function formatSearchMatches(
+  scored: Array<{ tool: UpstreamToolInfo; score: number }>,
+  allTools: UpstreamToolInfo[],
   statuses: ServerConnectionStatus[],
   query: SearchQuery = {},
 ): string {
   const detail: SearchDetail = query.detail ?? "signatures";
   const limit = Math.max(1, Math.min(query.limit ?? 20, 100));
   const rawQuery = (query.query ?? "").trim();
-
-  let filtered = tools;
-  if (query.server) {
-    const target = query.server.toLowerCase();
-    filtered = filtered.filter(
-      (t) => t.server.toLowerCase() === target || t.jsServer.toLowerCase() === target,
-    );
-  }
 
   const lines: string[] = [];
   const errored = statuses.filter((s) => s.status === "error");
@@ -317,7 +403,7 @@ export function searchToolCatalog(
   if (detail === "summary" && !rawQuery && !query.server) {
     lines.push(`Servers (${statuses.length}):`);
     for (const s of statuses) {
-      const serverTools = tools
+      const serverTools = allTools
         .filter((t) => t.server === s.name)
         .map((t) => t.jsName)
         .slice(0, 12);
@@ -329,24 +415,12 @@ export function searchToolCatalog(
     return lines.join("\n");
   }
 
-  const { docs, idf, avgDocLen } = buildToolIndex(filtered);
-  const queryTerms = expandQueryTerms(rawQuery);
-
-  const scored = docs
-    .map((doc) => ({
-      tool: doc.tool,
-      score: scoreDocBm25(doc, queryTerms, idf, avgDocLen),
-    }))
-    .filter((item) => queryTerms.length === 0 || item.score > 0)
-    .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name));
-
-  // Graceful fallback instead of empty dead-end
   if (scored.length === 0) {
     lines.push(
-      `No direct matches for "${rawQuery}" across ${filtered.length} tools. Showing server overview (try broader terms or detail="summary"):`,
+      `No direct matches for "${rawQuery}" across ${allTools.length} tools. Showing server overview (try broader terms or detail="summary"):`,
     );
     for (const s of statuses) {
-      const sample = tools
+      const sample = allTools
         .filter((t) => t.server === s.name)
         .slice(0, 10)
         .map((t) => t.jsName);
@@ -359,7 +433,7 @@ export function searchToolCatalog(
   const limited = scored.slice(0, limit).map((item) => item.tool);
 
   lines.push(
-    `Matched ${limited.length} of ${scored.length} tools (total catalog: ${tools.length}):`,
+    `Matched ${limited.length} of ${scored.length} tools (total catalog: ${allTools.length}):`,
   );
 
   for (const t of limited) {
@@ -379,4 +453,20 @@ export function searchToolCatalog(
   }
 
   return lines.join("\n");
+}
+
+export function searchToolCatalog(
+  tools: UpstreamToolInfo[],
+  statuses: ServerConnectionStatus[],
+  query: SearchQuery = {},
+): string {
+  let filtered = tools;
+  if (query.server) {
+    const target = query.server.toLowerCase();
+    filtered = filtered.filter(
+      (t) => t.server.toLowerCase() === target || t.jsServer.toLowerCase() === target,
+    );
+  }
+  const scored = rankToolsBm25(filtered, (query.query ?? "").trim());
+  return formatSearchMatches(scored, tools, statuses, query);
 }

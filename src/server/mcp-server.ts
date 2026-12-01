@@ -3,8 +3,13 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { loadRegistry } from "../registry.js";
 import { executeInSandbox } from "../sandbox/quickjs.js";
+import { createSearchBackend, SearchMode } from "../search/index.js";
 import { UpstreamServerConfig } from "../types.js";
-import { SearchDetail, searchToolCatalog } from "../upstream/catalog.js";
+import {
+  buildServerCapabilitySummary,
+  formatSearchMatches,
+  SearchDetail,
+} from "../upstream/catalog.js";
 import { UpstreamManager } from "../upstream/manager.js";
 
 export interface SmodeServerOptions {
@@ -12,6 +17,8 @@ export interface SmodeServerOptions {
   servers?: Record<string, UpstreamServerConfig>;
   connectTimeoutMs?: number;
   callTimeoutMs?: number;
+  searchMode?: SearchMode;
+  layaUrl?: string;
 }
 
 export const SEARCH_TOOL_DEF = {
@@ -83,14 +90,55 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
     callTimeoutMs: options.callTimeoutMs,
   });
 
+  const searchBackend = createSearchBackend(options.searchMode ?? "bm25", {
+    layaUrl: options.layaUrl,
+  });
+
+  const serverMappings = upstream.getServerMappings();
+  const initialServerNames =
+    serverMappings.length > 0
+      ? `Wrapped MCP servers: ${serverMappings.map((m) => m.js).join(", ")}.`
+      : "No upstream MCP servers configured.";
+
   const server = new Server(
     { name: "smode", version: "0.1.0" },
-    { capabilities: { tools: {} } },
+    {
+      capabilities: { tools: {} },
+      instructions: `smode wraps upstream MCP servers behind two tools: \`search\` and \`execute\`. ${initialServerNames} Always call \`search\` first to discover \`mcp.<server>.<tool>\` TypeScript signatures, then run JS/TS in \`execute\`.`,
+    },
   );
 
+  let cachedCapabilitySummary: string | null = null;
+
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    if (cachedCapabilitySummary === null && serverMappings.length > 0) {
+      try {
+        const res = await Promise.race([
+          upstream.discoverAllTools(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+        ]);
+        if (res) {
+          cachedCapabilitySummary = buildServerCapabilitySummary(res.tools, res.statuses);
+        }
+      } catch {
+        // fall back to configured server names
+      }
+    }
+
+    const summaryBlock = cachedCapabilitySummary
+      ? `\n\nWrapped MCP servers & capabilities:\n${cachedCapabilitySummary}`
+      : serverMappings.length > 0
+        ? `\n\nWrapped MCP servers: ${serverMappings.map((m) => m.js).join(", ")}`
+        : "";
+
     return {
-      tools: [SEARCH_TOOL_DEF, EXECUTE_TOOL_DEF],
+      tools: [
+        {
+          ...SEARCH_TOOL_DEF,
+          description: `${SEARCH_TOOL_DEF.description}${summaryBlock}`,
+        },
+        EXECUTE_TOOL_DEF,
+      ],
     };
   });
 
@@ -107,7 +155,25 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
       const limit = typeof args.limit === "number" ? args.limit : undefined;
 
       const { tools, statuses } = await upstream.discoverAllTools(targetServer);
-      const output = searchToolCatalog(tools, statuses, {
+      if (!cachedCapabilitySummary) {
+        cachedCapabilitySummary = buildServerCapabilitySummary(tools, statuses);
+      }
+
+      const rawQuery = (query ?? "").trim();
+      const effectiveLimit = Math.max(1, Math.min(limit ?? 20, 100));
+      const filteredTools = targetServer
+        ? tools.filter(
+            (t) =>
+              t.server.toLowerCase() === targetServer.toLowerCase() ||
+              t.jsServer.toLowerCase() === targetServer.toLowerCase(),
+          )
+        : tools;
+      const ranked =
+        detail === "summary" && !rawQuery && !targetServer
+          ? []
+          : await searchBackend.rank(filteredTools, rawQuery, effectiveLimit);
+
+      const output = formatSearchMatches(ranked, tools, statuses, {
         query,
         server: targetServer,
         detail,

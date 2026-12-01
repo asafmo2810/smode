@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMockToolCatalog } from "../src/bench/mock-mcp-server.js";
-import { searchToolCatalog } from "../src/upstream/catalog.js";
+import { buildServerCapabilitySummary, rankToolsBm25, searchToolCatalog } from "../src/upstream/catalog.js";
 import { inferCompactTsShape, ServerConnectionStatus, UpstreamToolInfo } from "../src/upstream/manager.js";
 
 function toUpstreamTools(): UpstreamToolInfo[] {
@@ -57,5 +57,15 @@ describe("BM25 + synonym catalog search & output shape inference", () => {
     expect(shape).toContain("invoices:");
     expect(shape).toContain("invoiceId: string");
     expect(shape).toContain("count: number");
+  });
+
+  it("builds a concise server capability summary and ranks via rankToolsBm25", () => {
+    const tools = toUpstreamTools();
+    const summary = buildServerCapabilitySummary(tools, STATUSES, 120);
+    expect(summary).toContain("- mock (100 tools):");
+    expect(summary.length).toBeLessThan(200);
+
+    const ranked = rankToolsBm25(tools, "unpaid bills");
+    expect(ranked.slice(0, 3).map((r) => r.tool.name)).toContain("list_invoices");
   });
 });

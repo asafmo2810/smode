@@ -60,6 +60,9 @@ describe("smode stdio MCP server end-to-end", () => {
     try {
       const list = await client.listTools();
       expect(list.tools.map((t) => t.name).sort()).toEqual(["execute", "search"]);
+      const searchTool = list.tools.find((t) => t.name === "search")!;
+      expect(searchTool.description).toContain("Wrapped MCP servers & capabilities:");
+      expect(searchTool.description).toContain("mock (30 tools):");
 
       // 1. Search returns compact TypeScript signatures
       const searchRes = await client.callTool({
