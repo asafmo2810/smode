@@ -3,12 +3,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { loadRegistry } from "../registry.js";
 import { executeInSandbox } from "../sandbox/quickjs.js";
-import { createSearchBackend, SearchMode } from "../search/index.js";
 import { UpstreamServerConfig } from "../types.js";
 import {
   buildServerCapabilitySummary,
-  formatSearchMatches,
   SearchDetail,
+  searchToolCatalog,
 } from "../upstream/catalog.js";
 import { UpstreamManager } from "../upstream/manager.js";
 
@@ -17,8 +16,6 @@ export interface SmodeServerOptions {
   servers?: Record<string, UpstreamServerConfig>;
   connectTimeoutMs?: number;
   callTimeoutMs?: number;
-  searchMode?: SearchMode;
-  layaUrl?: string;
 }
 
 export const SEARCH_TOOL_DEF = {
@@ -90,10 +87,6 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
     callTimeoutMs: options.callTimeoutMs,
   });
 
-  const searchBackend = createSearchBackend(options.searchMode ?? "bm25", {
-    layaUrl: options.layaUrl,
-  });
-
   const serverMappings = upstream.getServerMappings();
   const initialServerNames =
     serverMappings.length > 0
@@ -159,21 +152,7 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
         cachedCapabilitySummary = buildServerCapabilitySummary(tools, statuses);
       }
 
-      const rawQuery = (query ?? "").trim();
-      const effectiveLimit = Math.max(1, Math.min(limit ?? 20, 100));
-      const filteredTools = targetServer
-        ? tools.filter(
-            (t) =>
-              t.server.toLowerCase() === targetServer.toLowerCase() ||
-              t.jsServer.toLowerCase() === targetServer.toLowerCase(),
-          )
-        : tools;
-      const ranked =
-        detail === "summary" && !rawQuery && !targetServer
-          ? []
-          : await searchBackend.rank(filteredTools, rawQuery, effectiveLimit);
-
-      const output = formatSearchMatches(ranked, tools, statuses, {
+      const output = searchToolCatalog(tools, statuses, {
         query,
         server: targetServer,
         detail,
