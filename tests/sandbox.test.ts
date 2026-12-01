@@ -92,6 +92,18 @@ describe("QuickJS WASM sandbox", () => {
     expect(res.result).toBe("ok");
   });
 
+  it("includes last response shape hint when user code hits a runtime error after an mcp call", async () => {
+    const code = `
+      const data = await mcp.mock.list_invoices({});
+      // Deliberate mistake: treating wrapper object as array
+      return data.filter((x) => x.amount > 100);
+    `;
+    const res = await executeInSandbox(code, upstream);
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("Hint: last call mock.list_invoices returned shape:");
+    expect(res.error).toContain("invoices:");
+  });
+
   it("enforces memory limits on runaway allocations", async () => {
     const code = `
       const junk = [];

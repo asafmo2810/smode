@@ -106,6 +106,7 @@ export async function executeInSandbox(
   let upstreamRawBytes = 0;
   const toolsCalled: string[] = [];
   const toolCallDetails: ToolCallDetail[] = [];
+  const lastToolResponseShape = { tool: "", shape: "" };
 
   const buildMetrics = (outputBytes: number): SandboxExecutionMetrics => ({
     durationMs: performance.now() - startTime,
@@ -190,6 +191,8 @@ export async function executeInSandbox(
         const dur = performance.now() - callStart;
         upstreamLatencyMs += dur;
         upstreamRawBytes += res.rawBytes;
+        lastToolResponseShape.tool = `${serverName}.${toolName}`;
+        lastToolResponseShape.shape = res.responseShape;
         toolCallDetails.push({
           server: serverName,
           tool: toolName,
@@ -344,14 +347,18 @@ export async function executeInSandbox(
     if (settledOrTimeout.error) {
       const errVal = vm.dump(settledOrTimeout.error);
       settledOrTimeout.error.dispose();
-      const errMsg =
+      const baseMsg =
         errVal && typeof errVal === "object" && "message" in errVal
           ? String((errVal as { message: unknown }).message)
           : String(errVal);
+      const shapeHint =
+        !timedOut && lastToolResponseShape.tool
+          ? ` [Hint: last call ${lastToolResponseShape.tool} returned shape: ${lastToolResponseShape.shape}]`
+          : "";
       return {
         ok: false,
         logs,
-        error: timedOut ? `Execution timed out after ${timeoutMs}ms` : errMsg,
+        error: timedOut ? `Execution timed out after ${timeoutMs}ms` : `${baseMsg}${shapeHint}`,
         metrics: buildMetrics(0),
       };
     }

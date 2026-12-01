@@ -11,6 +11,8 @@ export interface UpstreamToolInfo {
   jsName: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  observedOutputShape?: string;
 }
 
 export interface ServerConnectionStatus {
@@ -27,6 +29,34 @@ export interface ToolCallOutput {
   parsed: unknown;
   rawBytes: number;
   isError: boolean;
+  responseShape: string;
+}
+
+export function inferCompactTsShape(value: unknown, depth = 0): string {
+  if (value === null) return "null";
+  if (value === undefined) return "undefined";
+  if (typeof value === "string") return "string";
+  if (typeof value === "number") return "number";
+  if (typeof value === "boolean") return "boolean";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "unknown[]";
+    const elemType = depth >= 3 ? "unknown" : inferCompactTsShape(value[0], depth);
+    return elemType.includes("|") ? `(${elemType})[]` : `${elemType}[]`;
+  }
+  if (typeof value === "object") {
+    if (depth >= 2) return "Record<string, unknown>";
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) return "{}";
+    const shown = entries.slice(0, 8).map(([k, v]) => {
+      const safeKey = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(k) ? k : JSON.stringify(k);
+      return `${safeKey}: ${inferCompactTsShape(v, depth + 1)}`;
+    });
+    if (entries.length > 8) {
+      shown.push(`/* +${entries.length - 8} keys */`);
+    }
+    return `{ ${shown.join("; ")} }`;
+  }
+  return "unknown";
 }
 
 export interface UpstreamManagerOptions {
@@ -263,6 +293,7 @@ export class UpstreamManager {
       const tools: UpstreamToolInfo[] = (listRes.tools ?? []).map((t) => {
         const jsTool = allocateUniqueIdentifier(t.name, usedToolIds);
         toolMap.set(jsTool, t.name);
+        const maybeOutput = (t as { outputSchema?: Record<string, unknown> }).outputSchema;
         return {
           server: rawServer,
           jsServer,
@@ -270,6 +301,7 @@ export class UpstreamManager {
           jsName: jsTool,
           description: t.description ?? "",
           inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: "object" },
+          ...(maybeOutput ? { outputSchema: maybeOutput } : {}),
         };
       });
 
@@ -369,7 +401,29 @@ export class UpstreamManager {
       throw new Error(`MCP tool ${rawServer}.${rawTool} returned error: ${errMsg}`);
     }
 
-    return { raw, parsed, rawBytes, isError };
+    const responseShape = inferCompactTsShape(parsed, 0);
+    const serverTools = this.toolsByServer.get(rawServer);
+    const toolEntry = serverTools?.find((t) => t.name === rawTool);
+    if (toolEntry && !toolEntry.observedOutputShape) {
+      toolEntry.observedOutputShape = responseShape;
+    }
+
+    return { raw, parsed, rawBytes, isError, responseShape };
+  }
+
+  getCatalogOverview(): string {
+    const parts: string[] = [];
+    for (const [rawServer, jsServer] of this.serverRawToJs.entries()) {
+      const tools = this.toolsByServer.get(rawServer) ?? [];
+      if (tools.length === 0) {
+        parts.push(jsServer);
+        continue;
+      }
+      const sampleNames = tools.slice(0, 6).map((t) => t.jsName).join(", ");
+      const more = tools.length > 6 ? `, +${tools.length - 6} more` : "";
+      parts.push(`${jsServer}(${tools.length}: ${sampleNames}${more})`);
+    }
+    return parts.join("; ");
   }
 
   async closeAll(): Promise<void> {

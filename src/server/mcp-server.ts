@@ -46,14 +46,14 @@ export const SEARCH_TOOL_DEF = {
 export const EXECUTE_TOOL_DEF = {
   name: "execute",
   description:
-    "Execute JavaScript or TypeScript code inside an isolated QuickJS WASM sandbox (no filesystem, network, or env access). Call upstream MCP tools via `await mcp.<server>.<tool>(args)` or `Promise.all([...])`. Filter/aggregate large payloads in code and `return` only the concise final result.",
+    "Execute JavaScript or TypeScript code inside an isolated QuickJS WASM sandbox (no filesystem, network, or env access). Call upstream MCP tools via `await mcp.<server>.<tool>(args)` or `Promise.all([...])`. Always `await` async tool calls, filter/aggregate in code, and end with `return <result>` (do not rely on console.log for the final value).",
   inputSchema: {
     type: "object",
     properties: {
       code: {
         type: "string",
         description:
-          "Async JS/TS body to run. Use `await mcp.<server>.<tool>(args)` and `return` the final value.",
+          "Async JS/TS body to run. Always `await mcp.<server>.<tool>(args)` and end with `return <value>`.",
       },
       timeoutMs: {
         type: "number",
@@ -130,9 +130,15 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
       const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
       const execRes = await executeInSandbox(code, upstream, { timeoutMs });
 
+      const missingReturnWarning =
+        execRes.ok && (execRes.result === undefined || execRes.result === null) && execRes.logs.length > 0
+          ? "Script returned null/undefined; end your code with 'return <value>' to return structured data."
+          : undefined;
+
       const payload: Record<string, unknown> = {
         ok: execRes.ok,
         ...(execRes.ok ? { result: execRes.result ?? null } : { error: execRes.error }),
+        ...(missingReturnWarning ? { warning: missingReturnWarning } : {}),
         ...(execRes.logs.length > 0 ? { logs: execRes.logs } : {}),
         ...(execRes.truncated ? { truncated: true } : {}),
         _meta: {
