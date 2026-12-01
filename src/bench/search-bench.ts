@@ -185,7 +185,9 @@ export async function runSearchBenchmark(opts: {
       : SEARCH_EVAL_CASES;
 
   const modes: SearchMode[] =
-    opts.modes && opts.modes.length > 0 ? opts.modes : ["bm25", "embedding", "hybrid", "nli", "laya"];
+    opts.modes && opts.modes.length > 0
+      ? opts.modes
+      : ["bm25", "bm25-fallback", "embedding", "hybrid", "nli", "laya"];
   const toolCount = opts.toolCount ?? 100;
   const outDir = opts.outDir ?? path.join(process.cwd(), "benchmarks", "results");
   await mkdir(outDir, { recursive: true });
@@ -206,6 +208,11 @@ export async function runSearchBenchmark(opts: {
     try {
       const initMetrics = await backend.init();
       await backend.rank(tools, "warmup check", 5);
+
+      const getStats = (
+        backend as { getFallbackStats?: () => { totalQueries: number; fallbackQueries: number } }
+      ).getFallbackStats?.bind(backend);
+      const statsBefore = getStats?.();
 
       const caseResults: SearchCaseResult[] = [];
       for (const tc of cases) {
@@ -236,6 +243,16 @@ export async function runSearchBenchmark(opts: {
           reciprocalRank,
           latencyMs: dt,
         });
+      }
+
+      const statsAfter = getStats?.();
+      if (statsBefore && statsAfter) {
+        const total = statsAfter.totalQueries - statsBefore.totalQueries;
+        const fallbacks = statsAfter.fallbackQueries - statsBefore.fallbackQueries;
+        const pct = total > 0 ? ((fallbacks / total) * 100).toFixed(1) : "0.0";
+        console.log(
+          `[${mode}] Embedding fallback triggered on ${fallbacks}/${total} benchmark queries (${pct}%)`,
+        );
       }
 
       const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
