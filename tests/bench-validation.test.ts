@@ -2,7 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { formatBenchmarkMarkdown } from "../src/bench/metrics.js";
+import {
+  computeModelComparison,
+  computeSummary,
+  formatBenchmarkMarkdown,
+  TaskModeRun,
+} from "../src/bench/metrics.js";
 import { createMockToolCatalog } from "../src/bench/mock-mcp-server.js";
 import { runBenchmark } from "../src/bench/runner.js";
 import { validateToolCall } from "../src/bench/schema-validator.js";
@@ -84,5 +89,64 @@ describe("benchmark schema validator & timing metrics", () => {
     expect(md).toContain("Input Schema Param Validity");
     expect(md).toContain("Measured Avg Wall Time (ms)");
     expect(md).toContain("Est. E2E Time w/ Small LLM (ms)");
+  });
+
+  it("excludes infraError timeout runs from summary and modelComparison stats", () => {
+    const baseRun: TaskModeRun = {
+      taskId: "t1",
+      taskName: "Task 1",
+      mode: "smode",
+      modelLabel: "test-model",
+      toolCount: 100,
+      passed: true,
+      initialSchemaTokens: 400,
+      initialSchemaBytes: 1200,
+      cumulativeInputTokens: 2000,
+      outputTokens: 200,
+      llmTurns: 3,
+      llmToolCalls: 2,
+      upstreamMcpCalls: 2,
+      toolSelectionAccuracy: 1,
+      validToolNameRate: 1,
+      validInputSchemaRate: 1,
+      distractorHitRate: 0,
+      paramValidationIssues: 0,
+      searchCalls: 1,
+      emptySearchCalls: 0,
+      searchHitRate: 1,
+      schemaErrors: 0,
+      upstreamRawBytes: 5000,
+      llmContextReturnBytes: 100,
+      payloadCompressionRatio: 50,
+      latencyMs: { total: 1000, llm: 900, search: 20, sandbox: 30, upstream: 50 },
+      simulatedEndToEndMs: 1000,
+      estimatedCostUsd: 0.01,
+    };
+
+    const runs: TaskModeRun[] = [
+      { ...baseRun, mode: "native", cumulativeInputTokens: 10000, passed: true },
+      baseRun,
+      {
+        ...baseRun,
+        taskId: "t2",
+        taskName: "Task 2",
+        passed: false,
+        cumulativeInputTokens: 0,
+        toolSelectionAccuracy: 0,
+        validInputSchemaRate: 0,
+        infraError: true,
+        error: "The operation was aborted due to timeout",
+      },
+    ];
+
+    const summary = computeSummary(runs, 100);
+    expect(summary.smodePassRatePct).toBe(100);
+    expect(summary.smodeToolAccuracyPct).toBe(100);
+    expect(summary.excludedInfraErrors).toEqual({ native: 0, smode: 1 });
+
+    const comparison = computeModelComparison(runs, 100);
+    const smodeRow = comparison.find((r) => r.mode === "smode")!;
+    expect(smodeRow.passRatePct).toBe(100);
+    expect(smodeRow.avgCumulativeTokens).toBe(2000);
   });
 });

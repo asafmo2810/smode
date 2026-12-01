@@ -390,6 +390,39 @@ interface McpToolDef {
   inputSchema: Record<string, unknown>;
 }
 
+async function fetchWithRetry(url: string, init: RequestInit, maxRetries = 2): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(60_000),
+      });
+      if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
+        const delayMs = 1500 * Math.pow(2, attempt);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      const isTransient =
+        msg.includes("timeout") ||
+        msg.includes("aborted") ||
+        msg.includes("fetch failed") ||
+        msg.includes("econnreset");
+      if (isTransient && attempt < maxRetries) {
+        const delayMs = 1500 * Math.pow(2, attempt);
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 async function callLiveLlm(
   provider: LiveProvider,
   model: string,
@@ -409,7 +442,7 @@ async function callLiveLlm(
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-    const res = await fetch(endpoint, {
+    const res = await fetchWithRetry(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -462,7 +495,7 @@ async function callLiveLlm(
     if (!apiKey) throw new Error("ANTHROPIC_API_KEY is required for live Anthropic benchmark.");
     const systemMsg = messages.find((m) => m.role === "system")?.content;
     const chatMessages = messages.filter((m) => m.role !== "system");
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    const res = await fetchWithRetry("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -521,7 +554,7 @@ async function callLiveLlm(
         : [{ text: typeof m.content === "string" ? m.content : JSON.stringify(m.content) }],
     }));
 
-  const res = await fetch(
+  const res = await fetchWithRetry(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
     {
       method: "POST",
@@ -958,12 +991,19 @@ export async function runBenchmark(opts: RunBenchmarkOptions): Promise<{
                   latencyMs: { total: 0, llm: 0, search: 0, sandbox: 0, upstream: 0 },
                   simulatedEndToEndMs: 0,
                   estimatedCostUsd: 0,
+                  infraError: true,
                   error: msg,
                 };
               }
             };
             const nRun = await safeRunLive("native");
+            process.stderr.write(
+              `[live] ${modelName} native ${task.id} -> pass=${nRun.passed} (${(nRun.latencyMs.total / 1000).toFixed(1)}s)${nRun.error ? ` err=${nRun.error}` : ""}\n`,
+            );
             const sRun = await safeRunLive("smode");
+            process.stderr.write(
+              `[live] ${modelName} smode ${task.id} -> pass=${sRun.passed} (${(sRun.latencyMs.total / 1000).toFixed(1)}s)${sRun.error ? ` err=${sRun.error}` : ""}\n`,
+            );
             runs.push(nRun, sRun);
             scaleNativeRuns.push(nRun);
             scaleSmodeRuns.push(sRun);
@@ -971,11 +1011,13 @@ export async function runBenchmark(opts: RunBenchmarkOptions): Promise<{
         }
       }
 
+      const validScaleNative = scaleNativeRuns.filter((r) => !r.infraError);
+      const validScaleSmode = scaleSmodeRuns.filter((r) => !r.infraError);
       const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
-      const nSchemaTok = Math.round(avg(scaleNativeRuns.map((r) => r.initialSchemaTokens)));
-      const sSchemaTok = Math.round(avg(scaleSmodeRuns.map((r) => r.initialSchemaTokens)));
-      const nCumTok = Math.round(avg(scaleNativeRuns.map((r) => r.cumulativeInputTokens)));
-      const sCumTok = Math.round(avg(scaleSmodeRuns.map((r) => r.cumulativeInputTokens)));
+      const nSchemaTok = Math.round(avg(validScaleNative.map((r) => r.initialSchemaTokens)));
+      const sSchemaTok = Math.round(avg(validScaleSmode.map((r) => r.initialSchemaTokens)));
+      const nCumTok = Math.round(avg(validScaleNative.map((r) => r.cumulativeInputTokens)));
+      const sCumTok = Math.round(avg(validScaleSmode.map((r) => r.cumulativeInputTokens)));
 
       scalability.push({
         toolCount,
@@ -985,12 +1027,12 @@ export async function runBenchmark(opts: RunBenchmarkOptions): Promise<{
         nativeCumulativeTokens: nCumTok,
         smodeCumulativeTokens: sCumTok,
         cumulativeReductionPct: nCumTok > 0 ? ((nCumTok - sCumTok) / nCumTok) * 100 : 0,
-        nativeLlmTurns: avg(scaleNativeRuns.map((r) => r.llmTurns)),
-        smodeLlmTurns: avg(scaleSmodeRuns.map((r) => r.llmTurns)),
-        nativeAvgTotalMs: avg(scaleNativeRuns.map((r) => r.latencyMs.total)),
-        smodeAvgTotalMs: avg(scaleSmodeRuns.map((r) => r.latencyMs.total)),
-        nativeCostUsd: avg(scaleNativeRuns.map((r) => r.estimatedCostUsd)),
-        smodeCostUsd: avg(scaleSmodeRuns.map((r) => r.estimatedCostUsd)),
+        nativeLlmTurns: avg(validScaleNative.map((r) => r.llmTurns)),
+        smodeLlmTurns: avg(validScaleSmode.map((r) => r.llmTurns)),
+        nativeAvgTotalMs: avg(validScaleNative.map((r) => r.latencyMs.total)),
+        smodeAvgTotalMs: avg(validScaleSmode.map((r) => r.latencyMs.total)),
+        nativeCostUsd: avg(validScaleNative.map((r) => r.estimatedCostUsd)),
+        smodeCostUsd: avg(validScaleSmode.map((r) => r.estimatedCostUsd)),
       });
     } finally {
       await nativeClient.close();

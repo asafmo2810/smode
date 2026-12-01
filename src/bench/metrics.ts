@@ -59,6 +59,8 @@ export interface TaskModeRun {
   simulatedEndToEndMs: number;
   /** Estimated USD cost for this task. */
   estimatedCostUsd: number;
+  /** True when the run failed due to a transient API/transport timeout (excluded from aggregate stats). */
+  infraError?: boolean;
   error?: string;
 }
 
@@ -130,6 +132,7 @@ export interface BenchmarkReport {
     smodeAvgSandboxMs: number;
     smodeAvgSearchHitRatePct: number;
     smodeEmptySearchRatePct: number;
+    excludedInfraErrors: { native: number; smode: number };
     nativeCostPer1kRunsUsd: number;
     smodeCostPer1kRunsUsd: number;
   };
@@ -219,7 +222,7 @@ export function computeModelComparison(
   runs: TaskModeRun[],
   primaryToolCount: number,
 ): ModelComparisonRow[] {
-  const primary = runs.filter((r) => r.toolCount === primaryToolCount);
+  const primary = runs.filter((r) => r.toolCount === primaryToolCount && !r.infraError);
   const groups = new Map<string, TaskModeRun[]>();
 
   for (const r of primary) {
@@ -257,8 +260,14 @@ export function computeSummary(
   runs: TaskModeRun[],
   primaryToolCount: number,
 ): BenchmarkReport["summary"] {
-  const primaryNative = runs.filter((r) => r.toolCount === primaryToolCount && r.mode === "native");
-  const primarySmode = runs.filter((r) => r.toolCount === primaryToolCount && r.mode === "smode");
+  const allPrimaryNative = runs.filter((r) => r.toolCount === primaryToolCount && r.mode === "native");
+  const allPrimarySmode = runs.filter((r) => r.toolCount === primaryToolCount && r.mode === "smode");
+  const primaryNative = allPrimaryNative.filter((r) => !r.infraError);
+  const primarySmode = allPrimarySmode.filter((r) => !r.infraError);
+  const excludedInfraErrors = {
+    native: allPrimaryNative.length - primaryNative.length,
+    smode: allPrimarySmode.length - primarySmode.length,
+  };
 
   const nSchema = avg(primaryNative.map((r) => r.initialSchemaTokens));
   const sSchema = avg(primarySmode.map((r) => r.initialSchemaTokens));
@@ -315,6 +324,7 @@ export function computeSummary(
     smodeAvgSandboxMs: avg(primarySmode.map((r) => r.latencyMs.sandbox)),
     smodeAvgSearchHitRatePct: avg(primarySmode.map((r) => r.searchHitRate * 100)),
     smodeEmptySearchRatePct: sTotalSearch > 0 ? (sEmptySearch / sTotalSearch) * 100 : 0,
+    excludedInfraErrors,
     nativeCostPer1kRunsUsd: (nativeTotalCost / Math.max(1, primaryNative.length)) * 1000,
     smodeCostPer1kRunsUsd: (smodeTotalCost / Math.max(1, primarySmode.length)) * 1000,
   };
@@ -334,18 +344,25 @@ export function formatBenchmarkMarkdown(report: BenchmarkReport): string {
       : "offline protocol + QuickJS runtime";
   lines.push(`- **Mode:** ${report.mode} (${modelInfo})`);
   lines.push(`- **Primary Catalog Size:** ${report.primaryToolCount} tools`);
+  if (s.excludedInfraErrors.native > 0 || s.excludedInfraErrors.smode > 0) {
+    lines.push(
+      `- **Excluded API/Timeout Errors:** Native=${s.excludedInfraErrors.native}, \`smode\`=${s.excludedInfraErrors.smode} (excluded from aggregate metrics)`,
+    );
+  }
   lines.push("");
   lines.push(`## Executive Summary (at ${report.primaryToolCount} tools)`);
   lines.push("");
   lines.push(`| Metric | Native MCP | \`smode\` Code Mode | Delta / Improvement |`);
   lines.push(`| :--- | :---: | :---: | :---: |`);
 
-  const primaryNative = report.runs.filter(
+  const allPrimaryNative = report.runs.filter(
     (r) => r.toolCount === report.primaryToolCount && r.mode === "native",
   );
-  const primarySmode = report.runs.filter(
+  const allPrimarySmode = report.runs.filter(
     (r) => r.toolCount === report.primaryToolCount && r.mode === "smode",
   );
+  const primaryNative = allPrimaryNative.filter((r) => !r.infraError);
+  const primarySmode = allPrimarySmode.filter((r) => !r.infraError);
 
   const avgNSchema = Math.round(avg(primaryNative.map((r) => r.initialSchemaTokens)));
   const avgSSchema = Math.round(avg(primarySmode.map((r) => r.initialSchemaTokens)));
@@ -430,9 +447,15 @@ export function formatBenchmarkMarkdown(report: BenchmarkReport): string {
   );
   lines.push(`| :--- | :--- | :---: | ---: | :---: | :---: | :---: | :---: | :---: |`);
 
-  for (const r of [...primaryNative, ...primarySmode].sort((a, b) =>
+  for (const r of [...allPrimaryNative, ...allPrimarySmode].sort((a, b) =>
     a.taskId.localeCompare(b.taskId) || a.mode.localeCompare(b.mode),
   )) {
+    if (r.infraError) {
+      lines.push(
+        `| ${r.taskName} | \`${r.mode}\` | ⚠️ timeout (excluded) | — | — | — | — | — | — |`,
+      );
+      continue;
+    }
     const timingStr =
       r.mode === "smode"
         ? `${r.latencyMs.search.toFixed(1)} / ${r.latencyMs.sandbox.toFixed(1)} / ${r.latencyMs.total.toFixed(1)}`
