@@ -1,0 +1,187 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { loadRegistry } from "../registry.js";
+import { executeInSandbox } from "../sandbox/quickjs.js";
+import { UpstreamServerConfig } from "../types.js";
+import { SearchDetail, searchToolCatalog } from "../upstream/catalog.js";
+import { UpstreamManager } from "../upstream/manager.js";
+
+export interface SmodeServerOptions {
+  registryPath?: string;
+  servers?: Record<string, UpstreamServerConfig>;
+  connectTimeoutMs?: number;
+  callTimeoutMs?: number;
+}
+
+export const SEARCH_TOOL_DEF = {
+  name: "search",
+  description:
+    "Discover available wrapped MCP servers and tools. Returns compact TypeScript signatures (`mcp.<server>.<tool>(args)`) so you can call them inside `execute`. Start with a short keyword query or omit query with detail=\"summary\" to list servers.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description: "Keywords to match tool names, servers, descriptions, or parameters.",
+      },
+      server: {
+        type: "string",
+        description: "Optional server name to filter results.",
+      },
+      detail: {
+        type: "string",
+        enum: ["summary", "signatures", "schema"],
+        description:
+          "Response verbosity: 'signatures' (default, compact TS types), 'summary' (names only), or 'schema' (full JSON Schema).",
+      },
+      limit: {
+        type: "number",
+        description: "Maximum number of tools to return (default 20, max 100).",
+      },
+    },
+  },
+} as const;
+
+export const EXECUTE_TOOL_DEF = {
+  name: "execute",
+  description:
+    "Execute JavaScript or TypeScript code inside an isolated QuickJS WASM sandbox (no filesystem, network, or env access). Call upstream MCP tools via `await mcp.<server>.<tool>(args)` or `Promise.all([...])`. Filter/aggregate large payloads in code and `return` only the concise final result.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      code: {
+        type: "string",
+        description:
+          "Async JS/TS body to run. Use `await mcp.<server>.<tool>(args)` and `return` the final value.",
+      },
+      timeoutMs: {
+        type: "number",
+        description: "Optional execution timeout in milliseconds (default 30000, max 120000).",
+      },
+    },
+    required: ["code"],
+  },
+} as const;
+
+export async function createSmodeServer(options: SmodeServerOptions): Promise<{
+  server: Server;
+  upstream: UpstreamManager;
+}> {
+  let configs: Record<string, UpstreamServerConfig> = {};
+  if (options.servers) {
+    configs = options.servers;
+  } else if (options.registryPath) {
+    const reg = await loadRegistry(options.registryPath);
+    for (const [name, entry] of Object.entries(reg.servers)) {
+      configs[name] = entry.config;
+    }
+  }
+
+  const upstream = new UpstreamManager(configs, {
+    connectTimeoutMs: options.connectTimeoutMs,
+    callTimeoutMs: options.callTimeoutMs,
+  });
+
+  const server = new Server(
+    { name: "smode", version: "0.1.0" },
+    { capabilities: { tools: {} } },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    return {
+      tools: [SEARCH_TOOL_DEF, EXECUTE_TOOL_DEF],
+    };
+  });
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: args = {} } = request.params;
+
+    if (name === "search") {
+      const query = typeof args.query === "string" ? args.query : undefined;
+      const targetServer = typeof args.server === "string" ? args.server : undefined;
+      const detail =
+        args.detail === "summary" || args.detail === "signatures" || args.detail === "schema"
+          ? (args.detail as SearchDetail)
+          : "signatures";
+      const limit = typeof args.limit === "number" ? args.limit : undefined;
+
+      const { tools, statuses } = await upstream.discoverAllTools(targetServer);
+      const output = searchToolCatalog(tools, statuses, {
+        query,
+        server: targetServer,
+        detail,
+        limit,
+      });
+
+      return {
+        content: [{ type: "text", text: output }],
+      };
+    }
+
+    if (name === "execute") {
+      const code = typeof args.code === "string" ? args.code : "";
+      if (!code.trim()) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Missing required parameter: code (non-empty string)" }],
+        };
+      }
+      const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
+      const execRes = await executeInSandbox(code, upstream, { timeoutMs });
+
+      const payload: Record<string, unknown> = {
+        ok: execRes.ok,
+        ...(execRes.ok ? { result: execRes.result ?? null } : { error: execRes.error }),
+        ...(execRes.logs.length > 0 ? { logs: execRes.logs } : {}),
+        ...(execRes.truncated ? { truncated: true } : {}),
+        _meta: {
+          durationMs: Math.round(execRes.metrics.durationMs * 100) / 100,
+          upstreamLatencyMs: Math.round(execRes.metrics.upstreamLatencyMs * 100) / 100,
+          toolCallsCount: execRes.metrics.toolCallsCount,
+          upstreamRawBytes: execRes.metrics.upstreamRawBytes,
+          outputBytes: execRes.metrics.outputBytes,
+          toolCallDetails: execRes.metrics.toolCallDetails,
+        },
+      };
+
+      return {
+        isError: !execRes.ok,
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+      };
+    }
+
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: `Unknown tool "${name}". Only "search" and "execute" are available.`,
+        },
+      ],
+    };
+  });
+
+  return { server, upstream };
+}
+
+export async function runStdioSmodeServer(options: SmodeServerOptions): Promise<void> {
+  const { server, upstream } = await createSmodeServer(options);
+  const transport = new StdioServerTransport();
+
+  const shutdown = async () => {
+    try {
+      await upstream.closeAll();
+      await server.close();
+    } catch {
+      // ignore shutdown errors
+    }
+    process.exit(0);
+  };
+
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  process.stdin.on("close", shutdown);
+
+  await server.connect(transport);
+}

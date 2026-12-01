@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.smode/
+.smode-bench-tmp/
+benchmarks/results/*.json
+benchmarks/results/*.md
+.DS_Store

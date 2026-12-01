@@ -1,0 +1,1019 @@
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { unwrapMcpResult } from "../upstream/manager.js";
+import {
+  BenchmarkReport,
+  computeModelComparison,
+  computeSummary,
+  DEFAULT_PRICING,
+  estimateCostUsd,
+  estimateOfflineLlmDurationMs,
+  estimateTokens,
+  formatBenchmarkMarkdown,
+  resolvePricingForModel,
+  ScalabilityPoint,
+  TaskModeRun,
+} from "./metrics.js";
+import { createMockToolCatalog } from "./mock-mcp-server.js";
+import { validateToolCall } from "./schema-validator.js";
+import { BENCH_TASKS, BenchTask } from "./tasks.js";
+
+export type BenchMode = "offline" | "live";
+export type LiveProvider = "openai" | "anthropic" | "gemini" | "openai-compatible";
+
+export interface RunBenchmarkOptions {
+  mode: BenchMode;
+  provider?: LiveProvider;
+  model?: string;
+  models?: string[];
+  preset?: "small" | "heavy" | "default";
+  baseUrl?: string;
+  scales?: number[];
+  outDir?: string;
+}
+
+const CORE_TOOL_NAMES = new Set(createMockToolCatalog(8).map((t) => t.name));
+
+export const SMALL_MODEL_PRESETS: Record<LiveProvider, string> = {
+  openai: "gpt-4o-mini",
+  anthropic: "claude-3-5-haiku-latest",
+  gemini: "gemini-2.5-flash-lite",
+  "openai-compatible": "llama3.2:3b",
+};
+
+export const DEFAULT_MODEL_PRESETS: Record<LiveProvider, string> = {
+  openai: "gpt-4o-mini",
+  anthropic: "claude-sonnet-4-20250514",
+  gemini: "gemini-2.5-flash",
+  "openai-compatible": "qwen2.5:7b",
+};
+
+function getDistRoot(): string {
+  const thisDir = path.dirname(fileURLToPath(import.meta.url));
+  // Works both when running compiled (dist/bench) and via Vitest/tsx (src/bench)
+  return path.resolve(thisDir, "..", "..", "dist");
+}
+
+function getMockServerPath(): string {
+  return path.join(getDistRoot(), "bench", "mock-mcp-server.js");
+}
+
+function getCliPath(): string {
+  return path.join(getDistRoot(), "cli.js");
+}
+
+async function connectNativeMockClient(toolCount: number): Promise<Client> {
+  const client = new Client({ name: "bench-native", version: "0.1.0" }, { capabilities: {} });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [getMockServerPath(), "--tool-count", String(toolCount)],
+    stderr: "pipe",
+  });
+  await client.connect(transport);
+  return client;
+}
+
+async function connectSmodeMockClient(toolCount: number): Promise<{
+  client: Client;
+  cleanup: () => Promise<void>;
+}> {
+  const tmpDir = path.join(os.tmpdir(), "smode-bench-tmp");
+  await mkdir(tmpDir, { recursive: true });
+  const regPath = path.join(tmpDir, `bench-registry-${toolCount}-${Date.now()}.json`);
+  const registry = {
+    version: 1,
+    scope: "project",
+    updatedAt: new Date().toISOString(),
+    servers: {
+      mock: {
+        name: "mock",
+        config: {
+          transport: "stdio",
+          command: process.execPath,
+          args: [getMockServerPath(), "--tool-count", String(toolCount)],
+        },
+        sourceClient: "claude",
+        sourcePath: "bench",
+        sourceKey: "mcpServers",
+        addedAt: new Date().toISOString(),
+      },
+    },
+    backups: [],
+  };
+  await writeFile(regPath, JSON.stringify(registry, null, 2), "utf8");
+
+  const client = new Client({ name: "bench-smode", version: "0.1.0" }, { capabilities: {} });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [getCliPath(), "serve", "--registry", regPath],
+    stderr: "pipe",
+  });
+  await client.connect(transport);
+
+  return {
+    client,
+    cleanup: async () => {
+      await client.close();
+      await rm(regPath, { force: true });
+    },
+  };
+}
+
+function buildToolSchemaMap(
+  tools: Array<{ name: string; inputSchema: Record<string, unknown> }>,
+): Map<string, { inputSchema: Record<string, unknown> }> {
+  return new Map(tools.map((t) => [t.name, { inputSchema: t.inputSchema }]));
+}
+
+async function runOfflineNativeTask(
+  client: Client,
+  task: BenchTask,
+  schemaJson: string,
+  toolCount: number,
+  upstreamSchemaMap: Map<string, { inputSchema: Record<string, unknown> }>,
+): Promise<TaskModeRun> {
+  const schemaTokens = estimateTokens(schemaJson);
+  const schemaBytes = Buffer.byteLength(schemaJson, "utf8");
+  const basePromptTokens = estimateTokens(task.prompt) + 120;
+
+  let cumulativeInputTokens = 0;
+  let outputTokens = 0;
+  let llmTurns = 0;
+  let llmToolCalls = 0;
+  let upstreamRawBytes = 0;
+  let historyTokens = 0;
+  let upstreamMs = 0;
+  let schemaErrors = 0;
+
+  let validNames = 0;
+  let validParams = 0;
+  let distractorHits = 0;
+  let paramIssues = 0;
+
+  const toolResults: unknown[] = [];
+  const start = performance.now();
+
+  while (true) {
+    llmTurns += 1;
+    cumulativeInputTokens += schemaTokens + basePromptTokens + historyTokens;
+
+    const step = task.nativePlan(toolResults);
+    if (!step) {
+      outputTokens += estimateTokens(JSON.stringify(task.expectedAnswer));
+      break;
+    }
+
+    llmToolCalls += 1;
+    const audit = validateToolCall(step.tool, step.args, upstreamSchemaMap, CORE_TOOL_NAMES);
+    if (audit.toolExists) validNames += 1;
+    if (audit.validParams) validParams += 1;
+    if (audit.isDistractor) distractorHits += 1;
+    paramIssues += audit.issues.length;
+
+    const callJson = JSON.stringify(step);
+    outputTokens += estimateTokens(callJson);
+
+    const callStart = performance.now();
+    const res = await client.callTool({ name: step.tool, arguments: step.args });
+    upstreamMs += performance.now() - callStart;
+
+    const { parsed, isError, rawBytes } = unwrapMcpResult(res);
+    if (isError) schemaErrors += 1;
+    upstreamRawBytes += rawBytes;
+    toolResults.push(parsed);
+    historyTokens += estimateTokens(callJson) + estimateTokens(JSON.stringify(parsed));
+  }
+
+  const totalMs = performance.now() - start;
+  const answer = task.expectedAnswer;
+  const passed = task.verify(answer);
+  const llmContextReturnBytes = upstreamRawBytes;
+  const simLlmMs = estimateOfflineLlmDurationMs(llmTurns, cumulativeInputTokens, outputTokens);
+
+  return {
+    taskId: task.id,
+    taskName: task.name,
+    mode: "native",
+    modelLabel: "offline-protocol",
+    toolCount,
+    passed,
+    initialSchemaTokens: schemaTokens,
+    initialSchemaBytes: schemaBytes,
+    cumulativeInputTokens,
+    outputTokens,
+    llmTurns,
+    llmToolCalls,
+    upstreamMcpCalls: llmToolCalls,
+    toolSelectionAccuracy:
+      llmToolCalls > 0 ? Math.max(0, (validNames - distractorHits) / llmToolCalls) : 1,
+    validToolNameRate: llmToolCalls > 0 ? validNames / llmToolCalls : 1,
+    validInputSchemaRate: llmToolCalls > 0 ? validParams / llmToolCalls : 1,
+    distractorHitRate: llmToolCalls > 0 ? distractorHits / llmToolCalls : 0,
+    paramValidationIssues: paramIssues,
+    searchCalls: 0,
+    emptySearchCalls: 0,
+    searchHitRate: 1,
+    schemaErrors,
+    upstreamRawBytes,
+    llmContextReturnBytes,
+    payloadCompressionRatio: 1,
+    latencyMs: {
+      total: totalMs,
+      llm: 0,
+      search: 0,
+      sandbox: 0,
+      upstream: upstreamMs,
+    },
+    simulatedEndToEndMs: totalMs + simLlmMs,
+    estimatedCostUsd: estimateCostUsd(cumulativeInputTokens, outputTokens, DEFAULT_PRICING.default),
+  };
+}
+
+async function runOfflineSmodeTask(
+  client: Client,
+  task: BenchTask,
+  schemaJson: string,
+  toolCount: number,
+  upstreamSchemaMap: Map<string, { inputSchema: Record<string, unknown> }>,
+): Promise<TaskModeRun> {
+  const schemaTokens = estimateTokens(schemaJson);
+  const schemaBytes = Buffer.byteLength(schemaJson, "utf8");
+  const basePromptTokens = estimateTokens(task.prompt) + 120;
+
+  let cumulativeInputTokens = 0;
+  let outputTokens = 0;
+  let historyTokens = 0;
+  let schemaErrors = 0;
+
+  const start = performance.now();
+
+  // Turn 1: search
+  cumulativeInputTokens += schemaTokens + basePromptTokens;
+  const searchArgs = { query: task.smodeSearchQuery, detail: "signatures" };
+  outputTokens += estimateTokens(JSON.stringify(searchArgs));
+  const searchStart = performance.now();
+  const searchRes = await client.callTool({ name: "search", arguments: searchArgs });
+  const searchMs = performance.now() - searchStart;
+  const searchUnwrapped = unwrapMcpResult(searchRes);
+  const searchText =
+    typeof searchUnwrapped.parsed === "string"
+      ? searchUnwrapped.parsed
+      : JSON.stringify(searchUnwrapped.parsed);
+  const offlineSearchEmpty = searchText.includes("No matching tools found");
+  const offlineSearchHit = task.requiredTools.some((rt) => searchText.includes(rt));
+  historyTokens += estimateTokens(JSON.stringify(searchArgs)) + estimateTokens(searchText);
+
+  // Turn 2: execute in QuickJS WASM sandbox
+  cumulativeInputTokens += schemaTokens + basePromptTokens + historyTokens;
+  const execArgs = { code: task.smodeCode };
+  outputTokens += estimateTokens(task.smodeCode);
+  const execStart = performance.now();
+  const execRes = await client.callTool({ name: "execute", arguments: execArgs });
+  const execWallMs = performance.now() - execStart;
+
+  const execUnwrapped = unwrapMcpResult(execRes);
+  const execPayload = (execUnwrapped.parsed ?? {}) as {
+    ok?: boolean;
+    result?: unknown;
+    error?: string;
+    _meta?: {
+      durationMs?: number;
+      upstreamLatencyMs?: number;
+      toolCallsCount?: number;
+      upstreamRawBytes?: number;
+      outputBytes?: number;
+      toolCallDetails?: Array<{
+        server: string;
+        tool: string;
+        args: Record<string, unknown>;
+        ok: boolean;
+        durationMs: number;
+      }>;
+    };
+  };
+
+  if (!execPayload.ok || execUnwrapped.isError) {
+    schemaErrors += 1;
+  }
+
+  const upstreamDetails = execPayload._meta?.toolCallDetails ?? [];
+  let validNames = 0;
+  let validParams = 0;
+  let distractorHits = 0;
+  let paramIssues = 0;
+
+  for (const call of upstreamDetails) {
+    const audit = validateToolCall(call.tool, call.args, upstreamSchemaMap, CORE_TOOL_NAMES);
+    if (audit.toolExists) validNames += 1;
+    if (audit.validParams) validParams += 1;
+    if (audit.isDistractor) distractorHits += 1;
+    paramIssues += audit.issues.length;
+  }
+
+  const returnText = JSON.stringify(execPayload.result ?? null);
+  const llmContextReturnBytes = Buffer.byteLength(returnText, "utf8");
+  historyTokens += estimateTokens(task.smodeCode) + estimateTokens(returnText);
+
+  // Turn 3: final answer
+  cumulativeInputTokens += schemaTokens + basePromptTokens + historyTokens;
+  outputTokens += estimateTokens(returnText);
+
+  const upstreamRawBytes = execPayload._meta?.upstreamRawBytes ?? llmContextReturnBytes;
+  const upstreamMcpCalls = execPayload._meta?.toolCallsCount ?? upstreamDetails.length;
+  const totalMs = performance.now() - start;
+  const simLlmMs = estimateOfflineLlmDurationMs(3, cumulativeInputTokens, outputTokens);
+  const auditedCount = Math.max(1, upstreamDetails.length);
+
+  return {
+    taskId: task.id,
+    taskName: task.name,
+    mode: "smode",
+    modelLabel: "offline-protocol",
+    toolCount,
+    passed: Boolean(execPayload.ok) && task.verify(execPayload.result),
+    initialSchemaTokens: schemaTokens,
+    initialSchemaBytes: schemaBytes,
+    cumulativeInputTokens,
+    outputTokens,
+    llmTurns: 3,
+    llmToolCalls: 2,
+    upstreamMcpCalls,
+    toolSelectionAccuracy:
+      upstreamDetails.length > 0 ? Math.max(0, (validNames - distractorHits) / auditedCount) : 1,
+    validToolNameRate: upstreamDetails.length > 0 ? validNames / auditedCount : 1,
+    validInputSchemaRate: upstreamDetails.length > 0 ? validParams / auditedCount : 1,
+    distractorHitRate: upstreamDetails.length > 0 ? distractorHits / auditedCount : 0,
+    paramValidationIssues: paramIssues,
+    searchCalls: 1,
+    emptySearchCalls: offlineSearchEmpty ? 1 : 0,
+    searchHitRate: offlineSearchHit ? 1 : 0,
+    searchQueries: [task.smodeSearchQuery],
+    schemaErrors,
+    upstreamRawBytes,
+    llmContextReturnBytes,
+    payloadCompressionRatio:
+      upstreamRawBytes > 0 ? upstreamRawBytes / Math.max(1, llmContextReturnBytes) : 1,
+    latencyMs: {
+      total: totalMs,
+      llm: 0,
+      search: searchMs,
+      sandbox: execWallMs,
+      upstream: execPayload._meta?.upstreamLatencyMs ?? 0,
+    },
+    simulatedEndToEndMs: totalMs + simLlmMs,
+    estimatedCostUsd: estimateCostUsd(cumulativeInputTokens, outputTokens, DEFAULT_PRICING.default),
+    ...(execPayload.error ? { error: execPayload.error } : {}),
+  };
+}
+
+interface LlmToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+interface LlmTurnResponse {
+  text: string;
+  toolCalls: LlmToolCall[];
+  inputTokens: number;
+  outputTokens: number;
+  rawAssistantParts?: unknown;
+}
+
+interface McpToolDef {
+  name: string;
+  description?: string;
+  inputSchema: Record<string, unknown>;
+}
+
+async function callLiveLlm(
+  provider: LiveProvider,
+  model: string,
+  messages: Array<Record<string, unknown>>,
+  tools: McpToolDef[],
+  baseUrl?: string,
+): Promise<LlmTurnResponse> {
+  if (provider === "openai" || provider === "openai-compatible") {
+    const endpoint =
+      provider === "openai"
+        ? "https://api.openai.com/v1/chat/completions"
+        : `${(baseUrl ?? "http://localhost:11434/v1").replace(/\/+$/, "")}/chat/completions`;
+    const apiKey = process.env.OPENAI_API_KEY ?? (provider === "openai-compatible" ? "ollama" : "");
+    if (provider === "openai" && !apiKey) {
+      throw new Error("OPENAI_API_KEY is required for live OpenAI benchmark.");
+    }
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model,
+        temperature: 0,
+        messages,
+        tools: tools.map((t) => ({
+          type: "function",
+          function: {
+            name: t.name,
+            description: t.description ?? "",
+            parameters: t.inputSchema,
+          },
+        })),
+      }),
+    });
+    if (!res.ok) throw new Error(`${provider} API error ${res.status}: ${await res.text()}`);
+    const data = (await res.json()) as {
+      choices: Array<{
+        message: {
+          content?: string | null;
+          tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>;
+        };
+      }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    const msg = data.choices[0]?.message ?? {};
+    const toolCalls: LlmToolCall[] = (msg.tool_calls ?? []).map((tc, i) => {
+      let parsedArgs: Record<string, unknown> = {};
+      try {
+        parsedArgs =
+          typeof tc.function.arguments === "string"
+            ? JSON.parse(tc.function.arguments || "{}")
+            : ((tc.function.arguments as unknown as Record<string, unknown>) ?? {});
+      } catch {
+        parsedArgs = {};
+      }
+      return { id: tc.id || `call_${i}`, name: tc.function.name, args: parsedArgs };
+    });
+    return {
+      text: msg.content ?? "",
+      toolCalls,
+      inputTokens: data.usage?.prompt_tokens ?? 0,
+      outputTokens: data.usage?.completion_tokens ?? 0,
+    };
+  }
+
+  if (provider === "anthropic") {
+    const apiKey = process.env.ANTHROPIC_API_KEY;
+    if (!apiKey) throw new Error("ANTHROPIC_API_KEY is required for live Anthropic benchmark.");
+    const systemMsg = messages.find((m) => m.role === "system")?.content;
+    const chatMessages = messages.filter((m) => m.role !== "system");
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 2048,
+        temperature: 0,
+        ...(systemMsg ? { system: String(systemMsg) } : {}),
+        messages: chatMessages,
+        tools: tools.map((t) => ({
+          name: t.name,
+          description: t.description ?? "",
+          input_schema: t.inputSchema,
+        })),
+      }),
+    });
+    if (!res.ok) throw new Error(`Anthropic API error ${res.status}: ${await res.text()}`);
+    const data = (await res.json()) as {
+      content: Array<
+        | { type: "text"; text: string }
+        | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
+      >;
+      usage?: { input_tokens?: number; output_tokens?: number };
+    };
+    const text = data.content
+      .filter((b): b is { type: "text"; text: string } => b.type === "text")
+      .map((b) => b.text)
+      .join("\n");
+    const toolCalls: LlmToolCall[] = data.content
+      .filter(
+        (b): b is { type: "tool_use"; id: string; name: string; input: Record<string, unknown> } =>
+          b.type === "tool_use",
+      )
+      .map((b) => ({ id: b.id, name: b.name, args: b.input ?? {} }));
+    return {
+      text,
+      toolCalls,
+      inputTokens: data.usage?.input_tokens ?? 0,
+      outputTokens: data.usage?.output_tokens ?? 0,
+    };
+  }
+
+  // Gemini REST API with structured systemInstruction, functionCall, and functionResponse
+  const apiKey = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
+  if (!apiKey) throw new Error("GEMINI_API_KEY is required for live Gemini benchmark.");
+  const systemText = messages.find((m) => m.role === "system")?.content;
+  const contents = messages
+    .filter((m) => m.role !== "system")
+    .map((m) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: Array.isArray(m.parts)
+        ? m.parts
+        : [{ text: typeof m.content === "string" ? m.content : JSON.stringify(m.content) }],
+    }));
+
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(systemText ? { systemInstruction: { parts: [{ text: String(systemText) }] } } : {}),
+        contents,
+        tools: [
+          {
+            functionDeclarations: tools.map((t) => ({
+              name: t.name,
+              description: t.description ?? "",
+              parameters: t.inputSchema,
+            })),
+          },
+        ],
+        generationConfig: { temperature: 0 },
+      }),
+    },
+  );
+  if (!res.ok) throw new Error(`Gemini API error ${res.status}: ${await res.text()}`);
+  const data = (await res.json()) as {
+    candidates?: Array<{
+      content?: {
+        parts?: Array<{
+          text?: string;
+          functionCall?: { name: string; args?: Record<string, unknown> };
+        }>;
+      };
+    }>;
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+  };
+  const parts = data.candidates?.[0]?.content?.parts ?? [];
+  const text = parts.map((p) => p.text ?? "").join("");
+  const toolCalls: LlmToolCall[] = parts
+    .filter((p) => p.functionCall)
+    .map((p, idx) => ({
+      id: `call_${idx}_${Date.now()}`,
+      name: p.functionCall!.name,
+      args: p.functionCall!.args ?? {},
+    }));
+  return {
+    text,
+    toolCalls,
+    inputTokens: data.usageMetadata?.promptTokenCount ?? 0,
+    outputTokens: data.usageMetadata?.candidatesTokenCount ?? 0,
+    rawAssistantParts: parts,
+  };
+}
+
+function extractFinalJson(text: string): unknown {
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced ? fenced[1] : text).trim();
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const objMatch = candidate.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
+    if (objMatch) {
+      try {
+        return JSON.parse(objMatch[1]);
+      } catch {
+        return candidate;
+      }
+    }
+    return candidate;
+  }
+}
+
+async function runLiveTask(
+  mode: "native" | "smode",
+  client: Client,
+  exposedTools: McpToolDef[],
+  upstreamSchemaMap: Map<string, { inputSchema: Record<string, unknown> }>,
+  task: BenchTask,
+  toolCount: number,
+  provider: LiveProvider,
+  model: string,
+  baseUrl?: string,
+): Promise<TaskModeRun> {
+  const schemaJson = JSON.stringify(exposedTools);
+  const schemaTokens = estimateTokens(schemaJson);
+  const schemaBytes = Buffer.byteLength(schemaJson, "utf8");
+  const exposedToolMap = buildToolSchemaMap(exposedTools);
+
+  const messages: Array<Record<string, unknown>> = [
+    {
+      role: "system",
+      content:
+        mode === "smode"
+          ? "You have `search` and `execute` tools. First use `search` to inspect `mcp.<server>.<tool>` signatures, then use `execute` to run JS in the sandbox and return only the required JSON. Reply with ONLY the final JSON value."
+          : "Use the available MCP tools to solve the user's request. Reply with ONLY the final JSON value.",
+    },
+    { role: "user", content: task.prompt },
+  ];
+
+  let cumulativeInputTokens = 0;
+  let outputTokens = 0;
+  let llmTurns = 0;
+  let llmToolCalls = 0;
+  let upstreamMcpCalls = 0;
+  let schemaErrors = 0;
+  let upstreamRawBytes = 0;
+  let llmContextReturnBytes = 0;
+  let llmMs = 0;
+  let searchMs = 0;
+  let sandboxMs = 0;
+  let upstreamMs = 0;
+  let finalAnswer: unknown = null;
+
+  let auditedCalls = 0;
+  let validNameCalls = 0;
+  let validParamCalls = 0;
+  let distractorCalls = 0;
+  let paramIssues = 0;
+  let searchCalls = 0;
+  let emptySearchCalls = 0;
+  let hitSearchCalls = 0;
+  const searchQueries: string[] = [];
+
+  const start = performance.now();
+
+  for (let turn = 0; turn < 15; turn++) {
+    llmTurns += 1;
+    const llmStart = performance.now();
+    const resp = await callLiveLlm(provider, model, messages, exposedTools, baseUrl);
+    llmMs += performance.now() - llmStart;
+    cumulativeInputTokens += resp.inputTokens;
+    outputTokens += resp.outputTokens;
+
+    if (resp.toolCalls.length === 0) {
+      finalAnswer = extractFinalJson(resp.text);
+      break;
+    }
+
+    if (provider === "openai" || provider === "openai-compatible") {
+      messages.push({
+        role: "assistant",
+        content: resp.text || null,
+        tool_calls: resp.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: "function",
+          function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+        })),
+      });
+    } else if (provider === "anthropic") {
+      messages.push({
+        role: "assistant",
+        content: resp.toolCalls.map((tc) => ({
+          type: "tool_use",
+          id: tc.id,
+          name: tc.name,
+          input: tc.args,
+        })),
+      });
+    } else {
+      messages.push({
+        role: "assistant",
+        parts: resp.rawAssistantParts ?? resp.toolCalls.map((tc) => ({ functionCall: { name: tc.name, args: tc.args } })),
+      });
+    }
+
+    const geminiResponseParts: Array<Record<string, unknown>> = [];
+
+    for (const tc of resp.toolCalls) {
+      llmToolCalls += 1;
+
+      if (mode === "native") {
+        auditedCalls += 1;
+        const audit = validateToolCall(tc.name, tc.args, upstreamSchemaMap, CORE_TOOL_NAMES);
+        if (audit.toolExists) validNameCalls += 1;
+        if (audit.validParams) validParamCalls += 1;
+        if (audit.isDistractor) distractorCalls += 1;
+        paramIssues += audit.issues.length;
+        if (!audit.toolExists || !audit.validParams) schemaErrors += 1;
+      } else {
+        // Validate top-level smode `search` / `execute` schema
+        const topAudit = validateToolCall(
+          tc.name,
+          tc.args,
+          exposedToolMap,
+          new Set(["search", "execute"]),
+        );
+        if (!topAudit.toolExists || !topAudit.validParams) {
+          schemaErrors += 1;
+          paramIssues += topAudit.issues.length;
+        }
+      }
+
+      const callStart = performance.now();
+      const toolRes = await client.callTool({ name: tc.name, arguments: tc.args });
+      const callDur = performance.now() - callStart;
+
+      const { parsed, isError, rawBytes } = unwrapMcpResult(toolRes);
+      if (isError) schemaErrors += 1;
+
+      if (mode === "smode") {
+        if (tc.name === "search") {
+          searchMs += callDur;
+          llmContextReturnBytes += rawBytes;
+          searchCalls += 1;
+          const q = typeof tc.args.query === "string" ? tc.args.query : "";
+          searchQueries.push(q);
+          const sText = typeof parsed === "string" ? parsed : JSON.stringify(parsed);
+          if (sText.includes("No matching tools found")) {
+            emptySearchCalls += 1;
+          }
+          if (task.requiredTools.some((rt) => sText.includes(rt))) {
+            hitSearchCalls += 1;
+          }
+        } else if (tc.name === "execute") {
+          sandboxMs += callDur;
+          const payload = (parsed ?? {}) as {
+            _meta?: {
+              upstreamLatencyMs?: number;
+              toolCallsCount?: number;
+              upstreamRawBytes?: number;
+              outputBytes?: number;
+              toolCallDetails?: Array<{
+                tool: string;
+                args: Record<string, unknown>;
+              }>;
+            };
+          };
+          const details = payload._meta?.toolCallDetails ?? [];
+          for (const d of details) {
+            auditedCalls += 1;
+            const audit = validateToolCall(d.tool, d.args, upstreamSchemaMap, CORE_TOOL_NAMES);
+            if (audit.toolExists) validNameCalls += 1;
+            if (audit.validParams) validParamCalls += 1;
+            if (audit.isDistractor) distractorCalls += 1;
+            paramIssues += audit.issues.length;
+          }
+          upstreamMcpCalls += payload._meta?.toolCallsCount ?? details.length;
+          upstreamMs += payload._meta?.upstreamLatencyMs ?? 0;
+          upstreamRawBytes += payload._meta?.upstreamRawBytes ?? rawBytes;
+          llmContextReturnBytes += payload._meta?.outputBytes ?? rawBytes;
+        }
+      } else {
+        upstreamMs += callDur;
+        upstreamMcpCalls += 1;
+        upstreamRawBytes += rawBytes;
+        llmContextReturnBytes += rawBytes;
+      }
+
+      const resultText = typeof parsed === "string" ? parsed : JSON.stringify(parsed);
+      if (provider === "openai" || provider === "openai-compatible") {
+        messages.push({
+          role: "tool",
+          tool_call_id: tc.id,
+          content: resultText,
+        });
+      } else if (provider === "anthropic") {
+        messages.push({
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: tc.id, content: resultText }],
+        });
+      } else {
+        geminiResponseParts.push({
+          functionResponse: {
+            name: tc.name,
+            response: { result: parsed },
+          },
+        });
+      }
+    }
+
+    if (provider === "gemini" && geminiResponseParts.length > 0) {
+      messages.push({
+        role: "user",
+        parts: geminiResponseParts,
+      });
+    }
+  }
+
+  const totalMs = performance.now() - start;
+  const pricing = resolvePricingForModel(provider, model);
+  const denom = Math.max(1, auditedCalls);
+
+  return {
+    taskId: task.id,
+    taskName: task.name,
+    mode,
+    modelLabel: model,
+    toolCount,
+    passed: task.verify(finalAnswer),
+    initialSchemaTokens: schemaTokens,
+    initialSchemaBytes: schemaBytes,
+    cumulativeInputTokens,
+    outputTokens,
+    llmTurns,
+    llmToolCalls,
+    upstreamMcpCalls,
+    toolSelectionAccuracy: auditedCalls > 0 ? Math.max(0, (validNameCalls - distractorCalls) / denom) : 1,
+    validToolNameRate: auditedCalls > 0 ? validNameCalls / denom : 1,
+    validInputSchemaRate: auditedCalls > 0 ? validParamCalls / denom : 1,
+    distractorHitRate: auditedCalls > 0 ? distractorCalls / denom : 0,
+    paramValidationIssues: paramIssues,
+    searchCalls,
+    emptySearchCalls,
+    searchHitRate: mode === "smode" && searchCalls > 0 ? hitSearchCalls / searchCalls : mode === "smode" ? 0 : 1,
+    ...(mode === "smode" ? { searchQueries } : {}),
+    schemaErrors,
+    upstreamRawBytes,
+    llmContextReturnBytes,
+    payloadCompressionRatio:
+      upstreamRawBytes > 0 ? upstreamRawBytes / Math.max(1, llmContextReturnBytes) : 1,
+    latencyMs: {
+      total: totalMs,
+      llm: llmMs,
+      search: searchMs,
+      sandbox: sandboxMs,
+      upstream: upstreamMs,
+    },
+    simulatedEndToEndMs: totalMs,
+    estimatedCostUsd: estimateCostUsd(cumulativeInputTokens, outputTokens, pricing),
+  };
+}
+
+export async function runBenchmark(opts: RunBenchmarkOptions): Promise<{
+  report: BenchmarkReport;
+  jsonPath: string;
+  mdPath: string;
+}> {
+  const defaultScales = opts.preset === "heavy" ? [60, 150, 250] : [15, 30, 60, 100];
+  const scales = (opts.scales && opts.scales.length > 0 ? opts.scales : defaultScales).sort(
+    (a, b) => a - b,
+  );
+  const maxScale = scales[scales.length - 1];
+  const primaryToolCount = maxScale > 60 ? maxScale : scales.includes(60) ? 60 : maxScale;
+  const outDir = opts.outDir ?? path.join(process.cwd(), "benchmarks", "results");
+  await mkdir(outDir, { recursive: true });
+
+  const provider: LiveProvider = opts.provider ?? "openai";
+  const modelList =
+    opts.models && opts.models.length > 0
+      ? opts.models
+      : [
+          opts.model ??
+            (opts.preset === "small"
+              ? SMALL_MODEL_PRESETS[provider]
+              : DEFAULT_MODEL_PRESETS[provider]),
+        ];
+
+  const runs: TaskModeRun[] = [];
+  const scalability: ScalabilityPoint[] = [];
+
+  for (const toolCount of scales) {
+    const nativeClient = await connectNativeMockClient(toolCount);
+    const smodeConn = await connectSmodeMockClient(toolCount);
+
+    try {
+      const nativeList = await nativeClient.listTools();
+      const smodeList = await smodeConn.client.listTools();
+      const nativeSchemaJson = JSON.stringify(nativeList.tools);
+      const smodeSchemaJson = JSON.stringify(smodeList.tools);
+      const upstreamSchemaMap = buildToolSchemaMap(nativeList.tools as McpToolDef[]);
+
+      const scaleNativeRuns: TaskModeRun[] = [];
+      const scaleSmodeRuns: TaskModeRun[] = [];
+
+      const tasksForScale =
+        toolCount === primaryToolCount
+          ? BENCH_TASKS
+          : opts.mode === "offline"
+            ? BENCH_TASKS
+            : [BENCH_TASKS[2]];
+
+      if (opts.mode === "offline") {
+        for (const task of tasksForScale) {
+          const nRun = await runOfflineNativeTask(
+            nativeClient,
+            task,
+            nativeSchemaJson,
+            toolCount,
+            upstreamSchemaMap,
+          );
+          const sRun = await runOfflineSmodeTask(
+            smodeConn.client,
+            task,
+            smodeSchemaJson,
+            toolCount,
+            upstreamSchemaMap,
+          );
+          runs.push(nRun, sRun);
+          scaleNativeRuns.push(nRun);
+          scaleSmodeRuns.push(sRun);
+        }
+      } else {
+        for (const modelName of modelList) {
+          for (const task of tasksForScale) {
+            const safeRunLive = async (mode: "native" | "smode"): Promise<TaskModeRun> => {
+              const client = mode === "native" ? nativeClient : smodeConn.client;
+              const exposed = (mode === "native" ? nativeList.tools : smodeList.tools) as McpToolDef[];
+              try {
+                return await runLiveTask(
+                  mode,
+                  client,
+                  exposed,
+                  upstreamSchemaMap,
+                  task,
+                  toolCount,
+                  provider,
+                  modelName,
+                  opts.baseUrl,
+                );
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return {
+                  taskId: task.id,
+                  taskName: task.name,
+                  mode,
+                  modelLabel: modelName,
+                  toolCount,
+                  passed: false,
+                  initialSchemaTokens: estimateTokens(JSON.stringify(exposed)),
+                  initialSchemaBytes: Buffer.byteLength(JSON.stringify(exposed), "utf8"),
+                  cumulativeInputTokens: 0,
+                  outputTokens: 0,
+                  llmTurns: 0,
+                  llmToolCalls: 0,
+                  upstreamMcpCalls: 0,
+                  toolSelectionAccuracy: 0,
+                  validToolNameRate: 0,
+                  validInputSchemaRate: 0,
+                  distractorHitRate: 0,
+                  paramValidationIssues: 0,
+                  searchCalls: 0,
+                  emptySearchCalls: 0,
+                  searchHitRate: 0,
+                  schemaErrors: 1,
+                  upstreamRawBytes: 0,
+                  llmContextReturnBytes: 0,
+                  payloadCompressionRatio: 1,
+                  latencyMs: { total: 0, llm: 0, search: 0, sandbox: 0, upstream: 0 },
+                  simulatedEndToEndMs: 0,
+                  estimatedCostUsd: 0,
+                  error: msg,
+                };
+              }
+            };
+            const nRun = await safeRunLive("native");
+            const sRun = await safeRunLive("smode");
+            runs.push(nRun, sRun);
+            scaleNativeRuns.push(nRun);
+            scaleSmodeRuns.push(sRun);
+          }
+        }
+      }
+
+      const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
+      const nSchemaTok = Math.round(avg(scaleNativeRuns.map((r) => r.initialSchemaTokens)));
+      const sSchemaTok = Math.round(avg(scaleSmodeRuns.map((r) => r.initialSchemaTokens)));
+      const nCumTok = Math.round(avg(scaleNativeRuns.map((r) => r.cumulativeInputTokens)));
+      const sCumTok = Math.round(avg(scaleSmodeRuns.map((r) => r.cumulativeInputTokens)));
+
+      scalability.push({
+        toolCount,
+        nativeSchemaTokens: nSchemaTok,
+        smodeSchemaTokens: sSchemaTok,
+        schemaReductionPct: nSchemaTok > 0 ? ((nSchemaTok - sSchemaTok) / nSchemaTok) * 100 : 0,
+        nativeCumulativeTokens: nCumTok,
+        smodeCumulativeTokens: sCumTok,
+        cumulativeReductionPct: nCumTok > 0 ? ((nCumTok - sCumTok) / nCumTok) * 100 : 0,
+        nativeLlmTurns: avg(scaleNativeRuns.map((r) => r.llmTurns)),
+        smodeLlmTurns: avg(scaleSmodeRuns.map((r) => r.llmTurns)),
+        nativeAvgTotalMs: avg(scaleNativeRuns.map((r) => r.latencyMs.total)),
+        smodeAvgTotalMs: avg(scaleSmodeRuns.map((r) => r.latencyMs.total)),
+        nativeCostUsd: avg(scaleNativeRuns.map((r) => r.estimatedCostUsd)),
+        smodeCostUsd: avg(scaleSmodeRuns.map((r) => r.estimatedCostUsd)),
+      });
+    } finally {
+      await nativeClient.close();
+      await smodeConn.cleanup();
+    }
+  }
+
+  const report: BenchmarkReport = {
+    generatedAt: new Date().toISOString(),
+    mode: opts.mode,
+    ...(opts.mode === "live" ? { provider, model: modelList[0], models: modelList } : {}),
+    primaryToolCount,
+    runs,
+    scalability,
+    modelComparison: computeModelComparison(runs, primaryToolCount),
+    summary: computeSummary(runs, primaryToolCount),
+  };
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const jsonPath = path.join(outDir, `bench-${opts.mode}-${stamp}.json`);
+  const mdPath = path.join(outDir, `bench-${opts.mode}-${stamp}.md`);
+  await writeFile(jsonPath, JSON.stringify(report, null, 2) + "\n", "utf8");
+  await writeFile(mdPath, formatBenchmarkMarkdown(report), "utf8");
+
+  return { report, jsonPath, mdPath };
+}
