@@ -6,18 +6,41 @@ Wrap all your MCP servers behind 2 QuickJS WASM tools (`search` + `execute`). Cu
 [![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Node ≥ 22](https://img.shields.io/badge/node-%3E%3D%2022-brightgreen)](https://nodejs.org/)
 [![GitHub Actions CI](https://img.shields.io/github/actions/workflow/status/asafmo2810/smode/ci.yml?label=CI)](https://github.com/asafmo2810/smode/actions/workflows/ci.yml)
-<!-- Add the Glama MCP score badge here after the server is indexed, before submitting to awesome-mcp-servers. -->
 
 ![smode terminal demo](docs/demo.gif)
 
-## Quickstart
+## Installation
 
-Requires Node.js 22 or newer.
+Requires **Node.js 22 or newer**.
+
+### Install from source
 
 ```bash
-npx smode scan                      # Discover MCP servers across Claude, Codex, Antigravity, Copilot
-npx smode enable --dry-run          # Preview config backup & wrapping without writing changes
-npx smode enable                    # Wrap servers behind search + execute (undo anytime: npx smode disable)
+git clone https://github.com/asafmo2810/smode.git
+cd smode
+npm install && npm run build && npm link
+```
+
+Verify the installation:
+
+```bash
+smode --help
+```
+
+### Install via npm (once published)
+
+```bash
+npm install -g smode
+# or run directly without a global install:
+npx smode scan
+```
+
+## Quickstart
+
+```bash
+smode scan                      # Discover MCP servers across Claude, Codex, Antigravity, Copilot, Cursor, Windsurf
+smode enable --dry-run          # Preview config backup & wrapping without writing changes
+smode enable                    # Wrap servers behind search + execute (undo anytime: smode disable)
 ```
 
 Reload your MCP client after enabling or disabling. Add `--scope project` to limit the change to the current workspace. The dry run lists the servers to be wrapped and the registry path. Running without `--dry-run` creates the backup and prints its path.
@@ -126,4 +149,4 @@ npm run typecheck
 npm test
 ```
 
-Pick a [starter issue](docs/good-first-issues.md) or run `npm run bench`, `npm run bench:heavy`, and `npm run bench:search` to explore the benchmarks.
+Browse open [issues](https://github.com/asafmo2810/smode/issues) or run `npm run bench`, `npm run bench:heavy`, and `npm run bench:search` to explore the benchmarks.
