@@ -1,0 +1,30 @@
+{
+  "mcpServers": {
+    "ops_mock": {
+      "command": "node",
+      "args": [
+        "../../dist/bench/mock-mcp-server.js",
+        "--tool-count",
+        "100"
+      ]
+    },
+    "parity_fake": {
+      "command": "node",
+      "args": [
+        "../../tests/fixtures/parity-mock-server.mjs",
+        "--mode",
+        "parity"
+      ]
+    },
+    "billing_fake": {
+      "command": "node",
+      "args": [
+        "../../tests/fixtures/parity-mock-server.mjs",
+        "--mode",
+        "simple-tag",
+        "--tag",
+        "billing"
+      ]
+    }
+  }
+}

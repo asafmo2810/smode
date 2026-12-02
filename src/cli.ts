@@ -50,7 +50,7 @@ Usage:
   smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--dry-run]
   smode disable [--client ...] [--scope all|project|global] [--dry-run]
   smode status [--scope all|project|global]
-  smode serve --registry <path>
+  smode serve --registry <path> [--search-mode lexical|hybrid]
   smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
 
 Examples:
@@ -80,7 +80,12 @@ async function main(): Promise<void> {
       process.stderr.write("smode serve requires --registry <path>\n");
       process.exit(1);
     }
-    await runStdioSmodeServer({ registryPath });
+    const modeRaw = (getFlagValue(args, "--search-mode") ?? process.env.SMODE_SEARCH_MODE ?? "lexical").toLowerCase();
+    if (modeRaw !== "lexical" && modeRaw !== "hybrid") {
+      process.stderr.write(`Invalid --search-mode "${modeRaw}". Expected "lexical" or "hybrid".\n`);
+      process.exit(1);
+    }
+    await runStdioSmodeServer({ registryPath, searchMode: modeRaw });
     return;
   }
 
