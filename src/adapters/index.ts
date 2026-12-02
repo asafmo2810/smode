@@ -1,19 +1,21 @@
 import os from "node:os";
 import { ClientName, ConfigScope } from "../types.js";
 import { codexAdapter } from "./codex-adapter.js";
-import { antigravityAdapter, claudeAdapter, copilotAdapter } from "./json-adapter.js";
+import { antigravityAdapter, claudeAdapter, copilotAdapter, cursorAdapter, windsurfAdapter } from "./json-adapter.js";
 import { ClientAdapter, DiscoveredConfig } from "./types.js";
 
 export * from "./types.js";
-export { antigravityAdapter, claudeAdapter, copilotAdapter, codexAdapter };
+export { antigravityAdapter, claudeAdapter, copilotAdapter, codexAdapter, cursorAdapter, windsurfAdapter };
 
-export const ALL_CLIENTS: ClientName[] = ["claude", "codex", "antigravity", "copilot"];
+export const ALL_CLIENTS: ClientName[] = ["claude", "codex", "antigravity", "copilot", "cursor", "windsurf"];
 
 export const ADAPTERS: Record<ClientName, ClientAdapter> = {
   claude: claudeAdapter,
   codex: codexAdapter,
   antigravity: antigravityAdapter,
   copilot: copilotAdapter,
+  cursor: cursorAdapter,
+  windsurf: windsurfAdapter,
 };
 
 export interface DiscoveryQuery {

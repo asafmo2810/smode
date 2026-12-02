@@ -1,19 +1,29 @@
-import { stripTypeScriptTypes } from "node:module";
+import { createRequire } from "node:module";
+import * as nodeModule from "node:module";
+import releaseSync from "@jitl/quickjs-wasmfile-release-sync";
 import {
-  getQuickJS,
-  QuickJSDeferredPromise,
-  QuickJSHandle,
-  QuickJSWASMModule,
-} from "quickjs-emscripten";
-import { UpstreamManager } from "../upstream/manager.js";
+  newQuickJSWASMModuleFromVariant,
+  shouldInterruptAfterDeadline,
+  type QuickJSDeferredPromise,
+  type QuickJSHandle,
+  type QuickJSWASMModule,
+} from "quickjs-emscripten-core";
+import type { UpstreamManager, ToolCallOutput } from "../upstream/manager.js";
 
-let cachedQuickJS: Promise<QuickJSWASMModule> | null = null;
+let cachedQuickJS: Promise<QuickJSWASMModule> | undefined;
+const require = createRequire(import.meta.url);
+
+export const MAX_CODE_BYTES = 256 * 1024;
+export const MAX_TOOL_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_TOOL_ARGUMENT_BYTES = 64 * 1024;
+const DEFAULT_OUTPUT_BYTES = 256 * 1024;
+const DEFAULT_LOG_BYTES = 16 * 1024;
 
 function loadQuickJS(): Promise<QuickJSWASMModule> {
-  if (!cachedQuickJS) {
-    cachedQuickJS = getQuickJS();
-  }
-  return cachedQuickJS;
+  // The variant ships CJS declarations for its ESM default export.
+  return cachedQuickJS ??= newQuickJSWASMModuleFromVariant(
+    releaseSync as unknown as Parameters<typeof newQuickJSWASMModuleFromVariant>[0],
+  );
 }
 
 export interface SandboxExecuteOptions {
@@ -22,6 +32,8 @@ export interface SandboxExecuteOptions {
   maxStackSizeBytes?: number;
   maxToolCalls?: number;
   maxOutputBytes?: number;
+  maxLogBytes?: number;
+  signal?: AbortSignal;
 }
 
 export interface ToolCallDetail {
@@ -50,6 +62,30 @@ export interface SandboxExecuteResult {
   error?: string;
   truncated?: boolean;
   metrics: SandboxExecutionMetrics;
+}
+
+export type SandboxUpstream = Pick<UpstreamManager, "getConnectedBindings"> & {
+  callTool(
+    server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal,
+  ): Promise<Pick<ToolCallOutput, "parsed" | "rawBytes" | "responseShape" | "isError">>;
+};
+
+export function executionTimeoutMs(timeoutMs?: number): number {
+  return typeof timeoutMs === "number" && Number.isFinite(timeoutMs)
+    ? Math.max(100, Math.min(Math.trunc(timeoutMs), 120_000))
+    : 30_000;
+}
+
+export function sandboxError(error: string, durationMs: number): SandboxExecuteResult {
+  return {
+    ok: false,
+    error,
+    logs: [],
+    metrics: {
+      durationMs, toolCallsCount: 0, upstreamLatencyMs: 0, upstreamRawBytes: 0,
+      outputBytes: 0, toolsCalled: [], toolCallDetails: [],
+    },
+  };
 }
 
 const REDACTED_MULTIMODAL_PLACEHOLDER_RE =
@@ -190,39 +226,60 @@ const MUTABLE_URL_PROPS = new Set([
 
 function stripTsIfNeeded(code: string): string {
   try {
-    return stripTypeScriptTypes(code, { mode: "strip" });
-  } catch {
-    try {
-      return stripTypeScriptTypes(code, { mode: "transform" });
-    } catch {
-      return code;
+    if (typeof nodeModule.stripTypeScriptTypes === "function") {
+      try {
+        return nodeModule.stripTypeScriptTypes(code, { mode: "strip" });
+      } catch {
+        return nodeModule.stripTypeScriptTypes(code, { mode: "transform" });
+      }
     }
+    // The Node 22.0 API predates the built-in stripper.
+    const amaro = require("amaro") as {
+      transformSync(source: string, options: { mode: "strip-only" }): { code: string };
+    };
+    return amaro.transformSync(code, { mode: "strip-only" }).code;
+  } catch {
+    return code;
   }
 }
 
-function formatLogArg(val: unknown): string {
-  if (typeof val === "string") return val;
-  try {
-    return JSON.stringify(val);
-  } catch {
-    return String(val);
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value ?? null));
+
+function truncateJsonString(text: string, maxBytes: number, suffix: string): string {
+  if (jsonBytes(text) <= maxBytes) return text;
+  if (jsonBytes(suffix) > maxBytes) suffix = "";
+  let low = 0;
+  let high = Math.min(text.length, maxBytes);
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (jsonBytes(text.slice(0, mid) + suffix) <= maxBytes) low = mid;
+    else high = mid - 1;
   }
+  const prefix = text.slice(0, low).replace(/[\uD800-\uDBFF]$/, "");
+  return prefix + suffix;
 }
 
 export async function executeInSandbox(
   code: string,
-  upstream: UpstreamManager,
+  upstream: SandboxUpstream,
   options: SandboxExecuteOptions = {},
 ): Promise<SandboxExecuteResult> {
   const startTime = performance.now();
-  const timeoutMs = Math.max(100, Math.min(options.timeoutMs ?? 30_000, 120_000));
-  const memoryLimitBytes = options.memoryLimitBytes ?? 32 * 1024 * 1024;
-  const maxStackSizeBytes = options.maxStackSizeBytes ?? 1024 * 1024;
+  if (Buffer.byteLength(code) > MAX_CODE_BYTES) {
+    return sandboxError(`Code exceeds the ${MAX_CODE_BYTES}-byte limit.`, performance.now() - startTime);
+  }
+
+  const timeoutMs = executionTimeoutMs(options.timeoutMs);
+  const deadline = Date.now() + timeoutMs;
+  const execution = new AbortController();
+  const signal = options.signal ? AbortSignal.any([execution.signal, options.signal]) : execution.signal;
   const maxToolCalls = options.maxToolCalls ?? 50;
-  const maxOutputBytes = options.maxOutputBytes ?? 256 * 1024;
+  const maxOutputBytes = Math.max(4, options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES);
+  const maxLogBytes = Math.max(2, options.maxLogBytes ?? DEFAULT_LOG_BYTES);
 
   const logs: string[] = [];
-  let totalLogBytes = 0;
+  let totalLogBytes = 2; // Brackets around the serialized logs array.
+  let toolArgumentBytes = 0;
   let toolCallsCount = 0;
   let upstreamLatencyMs = 0;
   let upstreamRawBytes = 0;
@@ -239,27 +296,30 @@ export async function executeInSandbox(
     toolsCalled,
     toolCallDetails,
   });
+  const fail = (message: string): SandboxExecuteResult => {
+    const error = truncateJsonString(message, maxOutputBytes, "… [error truncated]");
+    return {
+      ok: false, error, logs, metrics: buildMetrics(0),
+      ...(error !== message ? { truncated: true } : {}),
+    };
+  };
+  const timeoutError = () => options.signal?.aborted
+    ? "Execution cancelled."
+    : `Execution timed out after ${timeoutMs}ms`;
+  const interruptAtDeadline = shouldInterruptAfterDeadline(deadline);
 
-  // Ensure server/tool bindings are discovered before building the `mcp` global object.
-  const bindings = await upstream.getConnectedBindings();
+  const [bindings, qjs] = await Promise.all([upstream.getConnectedBindings(), loadQuickJS()]);
+  if (signal.aborted || Date.now() >= deadline) return fail(timeoutError());
 
-  const qjs = await loadQuickJS();
   const runtime = qjs.newRuntime();
-  runtime.setMemoryLimit(memoryLimitBytes);
-  runtime.setMaxStackSize(maxStackSizeBytes);
+  runtime.setMemoryLimit(options.memoryLimitBytes ?? 32 * 1024 * 1024);
+  runtime.setMaxStackSize(options.maxStackSizeBytes ?? 1024 * 1024);
 
-  const deadline = Date.now() + timeoutMs;
   let timedOut = false;
   let disposed = false;
-  let finished = false;
-
-  runtime.setInterruptHandler(() => {
-    if (finished || disposed) return false;
-    if (Date.now() > deadline) {
-      timedOut = true;
-      return true;
-    }
-    return false;
+  runtime.setInterruptHandler((rt) => {
+    timedOut = signal.aborted || interruptAtDeadline(rt) === true;
+    return timedOut;
   });
 
   const vm = runtime.newContext();
@@ -310,40 +370,47 @@ export async function executeInSandbox(
   const activeTimers = new Map<number, { timer: NodeJS.Timeout; handles: QuickJSHandle[] }>();
   let nextTimerId = 1;
 
+  const pumpJobs = () => {
+    if (disposed || timedOut || signal.aborted) return;
+    const jobs = runtime.executePendingJobs();
+    if (jobs.error) jobs.error.dispose();
+  };
+
+  const trackPromise = (promise: QuickJSDeferredPromise) => {
+    pendingPromises.add(promise);
+    void promise.settled.then(() => {
+      if (pendingPromises.delete(promise)) promise.dispose();
+      pumpJobs();
+    });
+  };
+
   const rejectPromiseImmediate = (message: string): QuickJSHandle => {
     const promise = vm.newPromise();
-    pendingPromises.add(promise);
-    promise.settled.then(() => {
-      pendingPromises.delete(promise);
-    });
-    const errH = vm.newError(message);
-    promise.reject(errH);
-    errH.dispose();
-    promise.settled.then(() => {
-      if (!disposed && !timedOut) runtime.executePendingJobs();
-    });
+    trackPromise(promise);
+    using error = vm.newError(truncateJsonString(message, maxOutputBytes, "…"));
+    promise.reject(error);
     return promise.handle;
   };
 
   const appendLog = (prefix: string, argHandles: QuickJSHandle[]) => {
-    if (totalLogBytes >= maxOutputBytes) return;
-    const parts = argHandles.map((h) => {
-      try {
-        return formatLogArg(vm.dump(h));
-      } catch {
-        return "[Unserializable]";
+    const separatorBytes = Number(logs.length > 0);
+    const remaining = maxLogBytes - totalLogBytes - separatorBytes;
+    if (remaining < 2) return;
+    let line = prefix ? prefix + ":" : "";
+    for (const handle of argHandles) {
+      let part = "[Unserializable]";
+      if (vm.typeof(handle) === "string") {
+        part = vm.getString(handle);
+      } else {
+        const serialized = stringifyVmHandle(handle);
+        if (serialized.ok) part = serialized.json ?? "undefined";
       }
-    });
-    const line = prefix ? `${prefix}: ${parts.join(" ")}` : parts.join(" ");
-    const lineBytes = Buffer.byteLength(line, "utf8");
-    if (totalLogBytes + lineBytes > maxOutputBytes) {
-      const remaining = Math.max(0, maxOutputBytes - totalLogBytes);
-      logs.push(line.slice(0, remaining) + "... [log truncated]");
-      totalLogBytes = maxOutputBytes;
-      return;
+      line += (line ? " " : "") + part;
+      if (jsonBytes(line) > remaining) break;
     }
-    logs.push(line);
-    totalLogBytes += lineBytes;
+    const bounded = truncateJsonString(line, remaining, "… [log truncated]");
+    logs.push(bounded);
+    totalLogBytes += jsonBytes(bounded) + separatorBytes;
   };
 
   const invokeUpstream = (
@@ -351,31 +418,28 @@ export async function executeInSandbox(
     toolName: string,
     args: Record<string, unknown>,
   ): QuickJSHandle => {
-    const promise = vm.newPromise();
-    pendingPromises.add(promise);
-    promise.settled.then(() => {
-      pendingPromises.delete(promise);
-    });
-
     if (toolCallsCount >= maxToolCalls) {
-      const errH = vm.newError(
-        `Tool call budget exceeded (max ${maxToolCalls} upstream calls per execution).`,
-      );
-      promise.reject(errH);
-      errH.dispose();
-      promise.settled.then(() => {
-        if (!disposed) runtime.executePendingJobs();
-      });
-      return promise.handle;
+      return rejectPromiseImmediate(`Tool call budget exceeded (max ${maxToolCalls} upstream calls per execution).`);
     }
+    const argumentBytes = jsonBytes(args) + jsonBytes(serverName) + jsonBytes(toolName);
+    if (toolArgumentBytes + argumentBytes > MAX_TOOL_ARGUMENT_BYTES) {
+      return rejectPromiseImmediate(`Tool call inputs exceed the ${MAX_TOOL_ARGUMENT_BYTES}-byte execution budget.`);
+    }
+    toolArgumentBytes += argumentBytes;
 
+    const promise = vm.newPromise();
+    trackPromise(promise);
     toolCallsCount += 1;
     toolsCalled.push(`${serverName}.${toolName}`);
     const callStart = performance.now();
 
     upstream
-      .callTool(serverName, toolName, args)
+      .callTool(serverName, toolName, args, signal)
       .then((res) => {
+        if (disposed || timedOut || signal.aborted) return;
+        if (res.rawBytes > MAX_TOOL_RESPONSE_BYTES) {
+          throw new Error(`Upstream response exceeds the ${MAX_TOOL_RESPONSE_BYTES}-byte limit.`);
+        }
         const dur = performance.now() - callStart;
         upstreamLatencyMs += dur;
         upstreamRawBytes += res.rawBytes;
@@ -388,24 +452,18 @@ export async function executeInSandbox(
           ok: !res.isError,
           durationMs: Math.round(dur * 100) / 100,
         });
-        if (disposed || timedOut) return;
         try {
-          const valH = marshalJsonIntoVm(res.parsed);
-          promise.resolve(valH);
-          valH.dispose();
+          using value = marshalJsonIntoVm(res.parsed);
+          promise.resolve(value);
         } catch (marshalErr) {
           const msg = marshalErr instanceof Error ? marshalErr.message : String(marshalErr);
           const errH = vm.newError(`Failed to marshal tool result: ${msg}`);
           promise.reject(errH);
           errH.dispose();
         }
-        promise.settled.then(() => {
-          if (!disposed && !timedOut) {
-            runtime.executePendingJobs();
-          }
-        });
       })
       .catch((err) => {
+        if (disposed || timedOut || signal.aborted) return;
         const dur = performance.now() - callStart;
         upstreamLatencyMs += dur;
         toolCallDetails.push({
@@ -415,16 +473,9 @@ export async function executeInSandbox(
           ok: false,
           durationMs: Math.round(dur * 100) / 100,
         });
-        if (disposed || timedOut) return;
         const msg = err instanceof Error ? err.message : String(err);
-        const errH = vm.newError(msg);
-        promise.reject(errH);
-        errH.dispose();
-        promise.settled.then(() => {
-          if (!disposed && !timedOut) {
-            runtime.executePendingJobs();
-          }
-        });
+        using error = vm.newError(truncateJsonString(msg, maxOutputBytes, "…"));
+        promise.reject(error);
       });
 
     return promise.handle;
@@ -502,9 +553,7 @@ export async function executeInSandbox(
             if (h.alive) h.dispose();
           }
         }
-        if (!disposed && !timedOut) {
-          runtime.executePendingJobs();
-        }
+        pumpJobs();
       }, clampedDelay);
 
       activeTimers.set(id, { timer, handles });
@@ -702,6 +751,9 @@ export async function executeInSandbox(
       if (stringified.json === undefined) {
         return { ok: true, args: {} };
       }
+      if (Buffer.byteLength(stringified.json) > MAX_TOOL_ARGUMENT_BYTES) {
+        return { ok: false, error: `Tool call inputs exceed the ${MAX_TOOL_ARGUMENT_BYTES}-byte execution budget.` };
+      }
       const rawArgs: unknown = JSON.parse(stringified.json);
       if (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
         const receivedType = rawArgs === null ? "null" : Array.isArray(rawArgs) ? "array" : typeof rawArgs;
@@ -769,42 +821,25 @@ export async function executeInSandbox(
         errVal && typeof errVal === "object" && "message" in errVal
           ? String((errVal as { message: unknown }).message)
           : String(errVal);
-      return {
-        ok: false,
-        logs,
-        error: timedOut ? `Execution timed out after ${timeoutMs}ms` : errMsg,
-        metrics: buildMetrics(0),
-      };
+      return fail(timedOut || signal.aborted ? timeoutError() : errMsg);
     }
 
-    const promiseHandle = evalRes.value;
+    using promiseHandle = evalRes.value;
     const resolvedPromise = vm.resolvePromise(promiseHandle);
-    runtime.executePendingJobs();
+    pumpJobs();
 
-    let timeoutTimer: NodeJS.Timeout | undefined;
-    const timeoutRace = new Promise<"__SMODE_TIMEOUT__">((resolve) => {
-      timeoutTimer = setTimeout(() => {
-        timedOut = true;
-        resolve("__SMODE_TIMEOUT__");
-      }, timeoutMs + 50);
+    let onAbort: (() => void) | undefined;
+    const interrupted = new Promise<"interrupted">((resolve) => {
+      onAbort = () => resolve("interrupted");
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
     });
-
-    const settledOrTimeout = await Promise.race([
-      resolvedPromise,
-      timeoutRace,
-    ]);
-    finished = true;
-    if (timeoutTimer) clearTimeout(timeoutTimer);
-    promiseHandle.dispose();
-
-    if (settledOrTimeout === "__SMODE_TIMEOUT__") {
-      return {
-        ok: false,
-        logs,
-        error: `Execution timed out after ${timeoutMs}ms`,
-        metrics: buildMetrics(0),
-      };
-    }
+    const timeoutTimer = setTimeout(() => execution.abort(), Math.max(0, deadline - Date.now()));
+    const settledOrTimeout = await Promise.race([resolvedPromise, interrupted]).finally(() => {
+      clearTimeout(timeoutTimer);
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    });
+    if (settledOrTimeout === "interrupted") return fail(timeoutError());
 
     if (settledOrTimeout.error) {
       const errVal = vm.dump(settledOrTimeout.error);
@@ -817,12 +852,7 @@ export async function executeInSandbox(
         !timedOut && lastToolResponseShape.tool
           ? ` [Hint: last call ${lastToolResponseShape.tool} returned shape: ${lastToolResponseShape.shape}]`
           : "";
-      return {
-        ok: false,
-        logs,
-        error: timedOut ? `Execution timed out after ${timeoutMs}ms` : `${baseMsg}${shapeHint}`,
-        metrics: buildMetrics(0),
-      };
+      return fail(timedOut || signal.aborted ? timeoutError() : baseMsg + shapeHint);
     }
 
     let rawResult: unknown;
@@ -830,12 +860,7 @@ export async function executeInSandbox(
     try {
       const stringified = stringifyVmHandle(settledOrTimeout.value);
       if (!stringified.ok) {
-        return {
-          ok: false,
-          logs,
-          error: `Result is not JSON-serializable: ${stringified.error}`,
-          metrics: buildMetrics(0),
-        };
+        return fail(timedOut || signal.aborted ? timeoutError() : "Result is not JSON-serializable: " + stringified.error);
       }
       if (stringified.json === undefined) {
         rawResult = undefined;
@@ -846,62 +871,42 @@ export async function executeInSandbox(
       }
     } catch (serializeErr) {
       const msg = serializeErr instanceof Error ? serializeErr.message : String(serializeErr);
-      return {
-        ok: false,
-        logs,
-        error: `Result is not JSON-serializable: ${msg}`,
-        metrics: buildMetrics(0),
-      };
+      return fail(timedOut || signal.aborted ? timeoutError() : "Result is not JSON-serializable: " + msg);
     } finally {
       settledOrTimeout.value.dispose();
     }
 
-    if (timedOut) {
-      return {
-        ok: false,
-        logs,
-        error: `Execution timed out after ${timeoutMs}ms`,
-        metrics: buildMetrics(0),
-      };
-    }
+    if (timedOut || signal.aborted || Date.now() >= deadline) return fail(timeoutError());
 
-    const multimodal = extractMultimodalContentBlocks(rawResult);
-    let result = rawResult;
-    let truncated = false;
-    let outputBytes = Buffer.byteLength(serialized, "utf8");
-
-    if (multimodal.length > 0 && outputBytes > maxOutputBytes) {
-      const redacted = redactMultimodalForText(rawResult);
-      const redactedJson = JSON.stringify(redacted ?? null);
-      const redactedBytes = Buffer.byteLength(redactedJson, "utf8");
-      if (redactedBytes <= maxOutputBytes) {
-        result = redacted;
-        outputBytes = redactedBytes;
-      } else {
-        truncated = true;
-        const sliced = Buffer.from(redactedJson, "utf8").subarray(0, maxOutputBytes).toString("utf8");
-        result =
-          sliced + `\n... [output truncated from ${redactedBytes} bytes to ${maxOutputBytes} bytes]`;
-        outputBytes = maxOutputBytes;
-      }
-    } else if (outputBytes > maxOutputBytes) {
-      truncated = true;
-      const sliced = Buffer.from(serialized, "utf8").subarray(0, maxOutputBytes).toString("utf8");
-      result =
-        sliced + `\n... [output truncated from ${outputBytes} bytes to ${maxOutputBytes} bytes]`;
-      outputBytes = maxOutputBytes;
+    const attachments = extractMultimodalContentBlocks(rawResult);
+    const multimodal: typeof attachments = [];
+    let attachmentBytes = 2;
+    for (const attachment of attachments) {
+      const bytes = jsonBytes(attachment) + Number(multimodal.length > 0);
+      if (attachmentBytes + bytes > MAX_TOOL_RESPONSE_BYTES) break;
+      multimodal.push(attachment);
+      attachmentBytes += bytes;
     }
+    const redacted = attachments.length > 0 ? redactMultimodalForText(rawResult) : rawResult;
+    if (attachments.length > 0) serialized = JSON.stringify(redacted ?? null);
+    const textTruncated = Buffer.byteLength(serialized) > maxOutputBytes;
+    const result = textTruncated
+      ? truncateJsonString(serialized, maxOutputBytes, "\n… [output truncated]")
+      : redacted;
+    const truncated = textTruncated || multimodal.length < attachments.length;
+    const outputBytes = jsonBytes(result);
 
     return {
       ok: true,
       result,
-      ...(multimodal.length > 0 ? { multimodal } : {}),
+      ...(attachments.length > 0 ? { multimodal } : {}),
       logs,
       ...(truncated ? { truncated: true } : {}),
       metrics: buildMetrics(outputBytes),
     };
   } finally {
     disposed = true;
+    execution.abort();
     for (const { timer, handles } of activeTimers.values()) {
       clearTimeout(timer);
       for (const h of handles) {

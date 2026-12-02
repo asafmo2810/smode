@@ -13,6 +13,7 @@ export interface DiscoveredConfig {
 export interface ApplySmodeOptions {
   exclude?: string[];
   includeDisabled?: boolean;
+  restore?: Record<string, UpstreamServerConfig>;
 }
 
 export interface ApplySmodeResult {

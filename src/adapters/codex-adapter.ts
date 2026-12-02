@@ -1,6 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { ConfigScope, SmodeServerSpec, UpstreamServerConfig } from "../types.js";
 import { normalizeServerEntry } from "./json-adapter.js";
@@ -76,7 +77,7 @@ export class CodexClientAdapter implements ClientAdapter {
     if (!map || typeof map !== "object" || Array.isArray(map)) {
       return {};
     }
-    const result: Record<string, UpstreamServerConfig> = {};
+    const result: Record<string, UpstreamServerConfig> = Object.create(null);
     for (const [name, value] of Object.entries(map as Record<string, unknown>)) {
       if (name === "smode") continue;
       if (!value || typeof value !== "object" || Array.isArray(value)) continue;
@@ -104,9 +105,9 @@ export class CodexClientAdapter implements ClientAdapter {
         : {};
 
     const excludeSet = new Set(opts.exclude ?? []);
-    const wrapped: Record<string, UpstreamServerConfig> = {};
+    const wrapped: Record<string, UpstreamServerConfig> = Object.create(null);
     const skipped: string[] = [];
-    const nextMap: Record<string, unknown> = {};
+    const nextMap: Record<string, unknown> = Object.create(null);
 
     for (const [name, value] of Object.entries(existingMap)) {
       if (name === "smode") continue;
@@ -132,7 +133,18 @@ export class CodexClientAdapter implements ClientAdapter {
       wrapped[name] = normalized;
     }
 
+    for (const [name, config] of Object.entries(opts.restore ?? {})) {
+      if (!Object.hasOwn(nextMap, name)) {
+        nextMap[name] = serializeServerForToml(config);
+        skipped.push(name);
+      }
+    }
+
+    const previousSmode = existingMap.smode;
     nextMap.smode = {
+      ...(previousSmode && typeof previousSmode === "object" && !Array.isArray(previousSmode)
+        ? previousSmode
+        : {}),
       command: smodeSpec.command,
       args: smodeSpec.args,
     };
@@ -143,7 +155,8 @@ export class CodexClientAdapter implements ClientAdapter {
     };
 
     const nextContent = stringifyToml(nextDoc) + "\n";
-    const changed = Object.keys(wrapped).length > 0 || !("smode" in existingMap);
+    const changed = Object.keys(wrapped).length > 0 ||
+      !isDeepStrictEqual(previousSmode && { ...(previousSmode as object) }, nextMap.smode);
     return { wrapped, skipped, nextContent, changed };
   }
 
@@ -154,10 +167,10 @@ export class CodexClientAdapter implements ClientAdapter {
   ): Promise<RestoreResult> {
     const rawText = await readFile(filePath, "utf8");
     const doc = parseToml(rawText) as Record<string, unknown>;
-    const existingMap =
+    const existingMap: Record<string, unknown> =
       doc[rootKey] && typeof doc[rootKey] === "object" && !Array.isArray(doc[rootKey])
-        ? ({ ...(doc[rootKey] as Record<string, unknown>) } as Record<string, unknown>)
-        : {};
+        ? { __proto__: null, ...(doc[rootKey] as Record<string, unknown>) }
+        : Object.create(null);
 
     const hadSmode = "smode" in existingMap;
     delete existingMap.smode;

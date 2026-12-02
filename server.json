@@ -1,0 +1,44 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.asafmo2810/smode",
+  "title": "smode",
+  "description": "Code-Mode MCP wrapper behind search and execute tools in a QuickJS WASM sandbox.",
+  "version": "0.1.0",
+  "repository": {
+    "url": "https://github.com/asafmo2810/smode",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/asafmo2810/smode",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "smode",
+      "version": "0.1.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "serve"
+        },
+        {
+          "type": "named",
+          "name": "--registry",
+          "description": "Path to the smode managed MCP registry JSON file",
+          "isRequired": true
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "SMODE_SEARCH_MODE",
+          "description": "Search mode: lexical (default) or hybrid",
+          "default": "lexical",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

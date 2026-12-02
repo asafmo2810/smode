@@ -1,3 +1,4 @@
+import path from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -9,11 +10,7 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { loadRegistry } from "../registry.js";
-import {
-  executeInSandbox,
-  extractMultimodalContentBlocks,
-  redactMultimodalForText,
-} from "../sandbox/quickjs.js";
+import { executeInWorker } from "../sandbox/worker-executor.js";
 import { UpstreamServerConfig } from "../types.js";
 import {
   buildServerCapabilitySummary,
@@ -32,6 +29,7 @@ export type SearchMode = "lexical" | "hybrid";
 
 export interface SmodeServerOptions {
   registryPath?: string;
+  sourceConfig?: string;
   servers?: Record<string, UpstreamServerConfig>;
   connectTimeoutMs?: number;
   callTimeoutMs?: number;
@@ -41,6 +39,8 @@ export interface SmodeServerOptions {
 
 export const SEARCH_TOOL_DEF = {
   name: "search",
+  _meta: { "anthropic/alwaysLoad": true },
+  annotations: { readOnlyHint: true, openWorldHint: false },
   description:
     "Discover available wrapped MCP servers and tools. Returns compact TypeScript signatures (`mcp.<server>.<tool>(args)`) so you can call them inside `execute`. Start with a short keyword query or omit query with detail=\"summary\" to list servers.",
   inputSchema: {
@@ -84,6 +84,8 @@ export const SEARCH_TOOL_DEF = {
 
 export const EXECUTE_TOOL_DEF = {
   name: "execute",
+  _meta: { "anthropic/alwaysLoad": true },
+  annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   description:
     "Execute JavaScript or TypeScript code inside an isolated QuickJS WASM sandbox (no filesystem, network, or env access). Call upstream MCP tools via `await mcp.<server>.<tool>(args)` or `Promise.all([...])`. Always `await` async tool calls, filter/aggregate in code, and end with `return <result>` (do not rely on console.log for the final value).",
   inputSchema: {
@@ -107,13 +109,15 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
   server: Server;
   upstream: UpstreamManager;
 }> {
-  let configs: Record<string, UpstreamServerConfig> = {};
+  let configs: Record<string, UpstreamServerConfig> = Object.create(null);
   if (options.servers) {
     configs = options.servers;
   } else if (options.registryPath) {
     const reg = await loadRegistry(options.registryPath);
+    const sourceConfig = options.sourceConfig && path.resolve(options.sourceConfig);
     for (const [name, entry] of Object.entries(reg.servers)) {
-      configs[name] = entry.config;
+      if (sourceConfig && path.resolve(entry.sourcePath) !== sourceConfig) continue;
+      configs[sourceConfig ? entry.name : name] = entry.config;
     }
   }
 
@@ -208,7 +212,8 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
     };
   });
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  let activeExecutions = 0;
+  server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const { name, arguments: args = {} } = request.params;
 
     if (name === "search") {
@@ -264,24 +269,25 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
         };
       }
       const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
-      const execRes = await executeInSandbox(code, upstream, { timeoutMs });
+      if (activeExecutions >= 4) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Four executions are already running. Retry when one finishes." }],
+        };
+      }
+      activeExecutions++;
+      const execRes = await executeInWorker(code, upstream, timeoutMs, signal).finally(() => {
+        activeExecutions--;
+      });
 
       const missingReturnWarning =
         execRes.ok && (execRes.result === undefined || execRes.result === null) && execRes.logs.length > 0
           ? "Script returned null/undefined; end your code with 'return <value>' to return structured data."
           : undefined;
 
-      const extraBlocks = execRes.ok
-        ? (execRes.multimodal ?? extractMultimodalContentBlocks(execRes.result))
-        : [];
-      const textResult =
-        execRes.ok && extraBlocks.length > 0
-          ? redactMultimodalForText(execRes.result)
-          : (execRes.result ?? null);
-
       const payload: Record<string, unknown> = {
         ok: execRes.ok,
-        ...(execRes.ok ? { result: textResult } : { error: execRes.error }),
+        ...(execRes.ok ? { result: execRes.result ?? null } : { error: execRes.error }),
         ...(missingReturnWarning ? { warning: missingReturnWarning } : {}),
         ...(execRes.logs.length > 0 ? { logs: execRes.logs } : {}),
         ...(execRes.truncated ? { truncated: true } : {}),
@@ -297,10 +303,7 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
 
       return {
         isError: !execRes.ok,
-        content: [
-          { type: "text", text: JSON.stringify(payload, null, 2) },
-          ...extraBlocks,
-        ],
+        content: [{ type: "text", text: JSON.stringify(payload) }, ...(execRes.multimodal ?? [])],
       };
     }
 
@@ -319,22 +322,27 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
 }
 
 export async function runStdioSmodeServer(options: SmodeServerOptions): Promise<void> {
-  const { server, upstream } = await createSmodeServer(options);
   const transport = new StdioServerTransport();
-
-  const shutdown = async () => {
-    try {
-      await upstream.closeAll();
-      await server.close();
-    } catch {
-      // ignore shutdown errors
-    }
-    process.exit(0);
+  const initializing = createSmodeServer(options);
+  let shutdownStarted = false;
+  const shutdown = () => {
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+    const deadline = setTimeout(() => process.exit(0), process.platform === "win32" ? 275 : 450);
+    void initializing.then(async ({ server, upstream }) => {
+      await Promise.allSettled([server.close(), upstream.closeAll()]);
+      await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+    }).finally(() => {
+      clearTimeout(deadline);
+      process.exit(0);
+    });
   };
 
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  process.stdin.on("end", shutdown);
   process.stdin.on("close", shutdown);
 
-  await server.connect(transport);
+  const { server } = await initializing;
+  if (!shutdownStarted) await server.connect(transport);
 }

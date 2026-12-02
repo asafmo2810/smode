@@ -2,7 +2,7 @@
 import os from "node:os";
 import { ALL_CLIENTS } from "./adapters/index.js";
 import { formatBenchmarkMarkdown } from "./bench/metrics.js";
-import { BenchMode, LiveProvider, runBenchmark } from "./bench/runner.js";
+import { BenchMode, LiveProvider, runBenchmark, runRealWorldStackBenchmark } from "./bench/runner.js";
 import { disableSmode, enableSmode, scanConfigs } from "./commands/manage.js";
 import { getDefaultRegistryPath, loadRegistry } from "./registry.js";
 import { runStdioSmodeServer } from "./server/mcp-server.js";
@@ -27,10 +27,11 @@ function parseClients(raw?: string): ClientName[] {
   const parts = raw.split(",").map((s) => s.trim().toLowerCase());
   const valid: ClientName[] = [];
   for (const p of parts) {
-    if (p === "claude" || p === "codex" || p === "antigravity" || p === "copilot") {
-      valid.push(p);
+    const client = ALL_CLIENTS.find((name) => name === p);
+    if (client) {
+      valid.push(client);
     } else {
-      throw new Error(`Unknown client "${p}". Expected claude, codex, antigravity, copilot, or all.`);
+      throw new Error(`Unknown client "${p}". Expected ${ALL_CLIENTS.join(", ")}, or all.`);
     }
   }
   return valid;
@@ -46,12 +47,12 @@ function printHelp(): void {
   console.log(`smode — Automatic Code-Mode MCP Wrapper (search + QuickJS sandboxed execute)
 
 Usage:
-  smode scan [--client all|claude|codex|antigravity|copilot] [--scope all|project|global]
+  smode scan [--client all|${ALL_CLIENTS.join("|")}] [--scope all|project|global]
   smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--dry-run]
   smode disable [--client ...] [--scope all|project|global] [--dry-run]
   smode status [--scope all|project|global]
   smode serve --registry <path> [--search-mode lexical|hybrid]
-  smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
+  smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy|real-world] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
 
 Examples:
   smode scan
@@ -60,6 +61,7 @@ Examples:
   smode disable --scope global
   smode bench --mode offline --scales 15,30,60,100
   smode bench --mode offline --preset heavy
+  smode bench --preset real-world
   smode bench --mode live --provider openai --preset small
   smode bench --mode live --provider openai --models gpt-4o-mini,gpt-4o
 `);
@@ -85,7 +87,11 @@ async function main(): Promise<void> {
       process.stderr.write(`Invalid --search-mode "${modeRaw}". Expected "lexical" or "hybrid".\n`);
       process.exit(1);
     }
-    await runStdioSmodeServer({ registryPath, searchMode: modeRaw });
+    await runStdioSmodeServer({
+      registryPath,
+      sourceConfig: getFlagValue(args, "--source-config"),
+      searchMode: modeRaw,
+    });
     return;
   }
 
@@ -198,6 +204,17 @@ async function main(): Promise<void> {
       ? modelsRaw.split(",").map((s) => s.trim()).filter(Boolean)
       : undefined;
     const presetRaw = getFlagValue(args, "--preset")?.toLowerCase();
+    const outDir = getFlagValue(args, "--out");
+    if (presetRaw === "real-world") {
+      if (modeRaw !== "offline" || getFlagValue(args, "--scales") !== undefined) {
+        throw new Error("The real-world preset uses a fixed five-server catalog in offline mode.");
+      }
+      const { markdown, jsonPath, mdPath } = await runRealWorldStackBenchmark(outDir);
+      console.log(markdown);
+      console.log(`Saved JSON report: ${jsonPath}`);
+      console.log(`Saved Markdown report: ${mdPath}`);
+      return;
+    }
     const preset =
       presetRaw === "small" || presetRaw === "heavy"
         ? (presetRaw as "small" | "heavy")
@@ -210,8 +227,6 @@ async function main(): Promise<void> {
           .map((n) => Number(n.trim()))
           .filter((n) => Number.isFinite(n) && n > 0)
       : undefined;
-    const outDir = getFlagValue(args, "--out");
-
     console.log(`Running smode benchmark (mode=${modeRaw})...`);
     const { report, jsonPath, mdPath } = await runBenchmark({
       mode: modeRaw as BenchMode,
