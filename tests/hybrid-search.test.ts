@@ -379,4 +379,14 @@ describe("Tier 3: Confidence-gated hybrid semantic search", () => {
 
     await expect(local!.embed(["hello"])).rejects.toThrow(/@huggingface\/transformers/);
   });
+
+  it("strips credentials and query parameters from OpenAICompatibleEmbedder.id", () => {
+    const embedder = new OpenAICompatibleEmbedder({
+      baseUrl: "https://user:secret@proxy.example.com/v1?api-key=sk-secret-123#frag",
+      model: "text-embedding-3-small",
+    });
+    expect(embedder.id).toBe("openai:text-embedding-3-small@https://proxy.example.com/v1");
+    expect(embedder.id).not.toContain("secret");
+    expect(embedder.id).not.toContain("api-key");
+  });
 });

@@ -140,4 +140,37 @@ describe("BM25 + synonym catalog search & output shape inference", () => {
     const badRegex = searchToolCatalog(tools, STATUSES, { regex: "[unclosed" });
     expect(badRegex).toContain("Invalid regex pattern");
   });
+
+  it("invalidates index cache on same-length description edits and formats top-level composite schemas", () => {
+    const toolV1: UpstreamToolInfo = {
+      server: "dyn",
+      jsServer: "dyn",
+      name: "deploy_service",
+      jsName: "deploy_service",
+      description: "Mode: staging",
+      inputSchema: {
+        oneOf: [
+          { type: "object", properties: { tag: { type: "string" } }, required: ["tag"] },
+          { type: "object", properties: { sha: { type: "string" } }, required: ["sha"] },
+        ],
+      },
+    };
+    const toolV2: UpstreamToolInfo = {
+      ...toolV1,
+      description: "Mode: primary", // exact same length as "Mode: staging"
+    };
+
+    const statuses: ServerConnectionStatus[] = [
+      { name: "dyn", jsName: "dyn", transport: "stdio", status: "connected", toolCount: 1 },
+    ];
+
+    const sig = searchToolCatalog([toolV1], statuses, { query: "staging" });
+    expect(sig).toContain("mcp.dyn.deploy_service(args: { tag: string } | { sha: string })");
+
+    // Updated same-length description must invalidate cached index
+    const updated = rankToolsBm25([toolV2], "primary");
+    expect(updated.length).toBe(1);
+    expect(updated[0].tool.name).toBe("deploy_service");
+    expect(rankToolsBm25([toolV2], "staging").length).toBe(0);
+  });
 });

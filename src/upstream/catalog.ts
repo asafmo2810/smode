@@ -392,8 +392,15 @@ export function jsonSchemaToTs(
 }
 
 export function formatToolSignature(tool: UpstreamToolInfo): string {
-  const props = (tool.inputSchema?.properties ?? {}) as Record<string, unknown>;
-  const hasProps = Object.keys(props).length > 0;
+  const schema = tool.inputSchema ?? {};
+  const props = (schema.properties ?? {}) as Record<string, unknown>;
+  const hasProps =
+    Object.keys(props).length > 0 ||
+    typeof schema.$ref === "string" ||
+    (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) ||
+    (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) ||
+    (Array.isArray(schema.allOf) && schema.allOf.length > 0) ||
+    (Boolean(schema.additionalProperties) && typeof schema.additionalProperties === "object");
   const argType = hasProps ? jsonSchemaToTs(tool.inputSchema, 0) : "{}";
   const callArgs = hasProps ? `args: ${argType}` : `args?: {}`;
   const returnType = tool.observedOutputShape
@@ -482,10 +489,9 @@ function fnv1aHash(str: string): string {
 function fingerprintTools(tools: UpstreamToolInfo[]): string {
   let acc = `${tools.length}|`;
   for (const t of tools) {
-    const propKeys = t.inputSchema?.properties
-      ? Object.keys(t.inputSchema.properties as Record<string, unknown>).join(",")
-      : "";
-    acc += `${t.server}:${t.jsServer}:${t.name}:${t.jsName}:${t.description.length}:${propKeys}:${t.observedOutputShape ?? ""};`;
+    const inputStr = t.inputSchema ? JSON.stringify(t.inputSchema) : "";
+    const outputStr = t.outputSchema ? JSON.stringify(t.outputSchema) : "";
+    acc += `${t.server}\0${t.jsServer}\0${t.name}\0${t.jsName}\0${t.description}\0${inputStr}\0${outputStr}\0${t.observedOutputShape ?? ""}\n`;
   }
   return `${tools.length}_${fnv1aHash(acc)}`;
 }
@@ -982,7 +988,7 @@ export function buildServerCapabilitySummary(
   return lines.join("\n");
 }
 
-function applyServerDiversityDecay(
+export function applyServerDiversityDecay(
   ranked: Array<{ tool: UpstreamToolInfo; score: number }>,
   softCapPerServer = 3,
   decayFactor = 0.88,

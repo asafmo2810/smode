@@ -117,4 +117,31 @@ describe("QuickJS WASM sandbox", () => {
     });
     expect(res.ok).toBe(false);
   });
+
+  it("synchronizes URL/URLSearchParams mutations, handles malformed % safely, and throws on invalid btoa/atob inputs", async () => {
+    const urlRes = await executeInSandbox(
+      `
+        const u = new URL("https://example.com/a?x=1&q=100%");
+        const rawQ = u.searchParams.get("q");
+        u.searchParams.set("x", "2");
+        u.searchParams.append("page", "3");
+        u.pathname = "/v2/items";
+        return { href: u.toString(), search: u.search, rawQ };
+      `,
+      upstream,
+    );
+    expect(urlRes.ok).toBe(true);
+    const val = urlRes.result as { href: string; search: string; rawQ: string };
+    expect(val.href).toBe("https://example.com/v2/items?x=2&q=100%EF%BF%BD&page=3");
+    expect(val.search).toBe("?x=2&q=100%EF%BF%BD&page=3");
+    expect(val.rawQ).toBe("100\uFFFD");
+
+    const badBtoa = await executeInSandbox(`return btoa("€");`, upstream);
+    expect(badBtoa.ok).toBe(false);
+    expect(badBtoa.error).toContain("InvalidCharacterError");
+
+    const badAtob = await executeInSandbox(`return atob("not!valid!base64");`, upstream);
+    expect(badAtob.ok).toBe(false);
+    expect(badAtob.error).toContain("InvalidCharacterError");
+  });
 });

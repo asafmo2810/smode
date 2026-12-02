@@ -3,11 +3,25 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
+  applyServerDiversityDecay,
   formatSearchMatches,
   rankToolsBm25,
   SearchQuery,
 } from "./catalog.js";
 import { ServerConnectionStatus, UpstreamToolInfo } from "./manager.js";
+
+function sanitizeUrlForId(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    u.username = "";
+    u.password = "";
+    u.search = "";
+    u.hash = "";
+    return u.toString().replace(/\/+$/, "");
+  } catch {
+    return rawUrl.split(/[?#]/)[0].replace(/\/\/[^/@]+@/, "//").replace(/\/+$/, "");
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Semantic Embedder Interface & Built-in Implementations
@@ -54,10 +68,11 @@ export class OpenAICompatibleEmbedder implements SemanticEmbedder {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_EMBED_TIMEOUT_MS;
     this.headers = { ...(options.headers ?? {}) };
     this.batchSize = Math.max(1, options.batchSize ?? DEFAULT_EMBED_BATCH_SIZE);
+    const safeBase = sanitizeUrlForId(rawBase);
     this.id =
-      rawBase === DEFAULT_OPENAI_BASE_URL
+      safeBase === DEFAULT_OPENAI_BASE_URL
         ? `openai:${this.model}`
-        : `openai:${this.model}@${rawBase}`;
+        : `openai:${this.model}@${safeBase}`;
   }
 
   async embed(texts: string[]): Promise<number[][]> {
@@ -551,7 +566,7 @@ async function writeDiskCacheAtomic(
   const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   try {
     await mkdir(path.dirname(cachePath), { recursive: true });
-    await writeFile(tmpPath, JSON.stringify(payload), "utf8");
+    await writeFile(tmpPath, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
     await rename(tmpPath, cachePath);
   } catch {
     // Graceful fallback if disk I/O fails (e.g., read-only filesystem)
@@ -976,6 +991,10 @@ export async function searchToolCatalogHybrid(
       (a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name),
     );
     meta = { usedSemantic, bm25TopScore, cacheHits, cacheMisses, fallbackError };
+  }
+
+  if (!query.server && allQueries.length > 0) {
+    results = applyServerDiversityDecay(results);
   }
 
   const text = formatSearchMatches(results, tools, statuses, query);

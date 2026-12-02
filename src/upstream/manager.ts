@@ -570,6 +570,7 @@ export class UpstreamManager {
 
   async listAllResources(): Promise<Array<Record<string, unknown>>> {
     await this.discoverAllTools();
+    this.resourceUriToServer.clear();
     const allResources: Array<Record<string, unknown>> = [];
     const entries = Array.from(this.clients.entries());
 
@@ -617,6 +618,7 @@ export class UpstreamManager {
 
   async listAllPrompts(): Promise<Array<Record<string, unknown>>> {
     await this.discoverAllTools();
+    this.promptNameToServer.clear();
     const allPrompts: Array<Record<string, unknown>> = [];
     const entries = Array.from(this.clients.entries());
 

@@ -288,14 +288,24 @@ export async function executeInSandbox(
     // 1b. Setup safe web utilities (`atob`, `btoa`, `setTimeout`, `clearTimeout`, `URL`, `URLSearchParams`)
     const atobFn = vm.newFunction("atob", (strH) => {
       const input = String(strH ? vm.dump(strH) : "");
-      return vm.newString(Buffer.from(input, "base64").toString("binary"));
+      try {
+        return vm.newString(globalThis.atob(input));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { error: vm.newError(`InvalidCharacterError: ${msg}`) };
+      }
     });
     vm.setProp(vm.global, "atob", atobFn);
     atobFn.dispose();
 
     const btoaFn = vm.newFunction("btoa", (strH) => {
       const input = String(strH ? vm.dump(strH) : "");
-      return vm.newString(Buffer.from(input, "binary").toString("base64"));
+      try {
+        return vm.newString(globalThis.btoa(input));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { error: vm.newError(`InvalidCharacterError: ${msg}`) };
+      }
     });
     vm.setProp(vm.global, "btoa", btoaFn);
     btoaFn.dispose();
@@ -377,27 +387,48 @@ export async function executeInSandbox(
     });
     const urlShimRes = vm.evalCode(
       `(function(parseUrlHost) {
+        function safeDecodeQueryPart(raw) {
+          const spaced = raw.replace(/\\+/g, " ");
+          try {
+            return decodeURIComponent(spaced);
+          } catch {
+            return spaced.replace(/%[0-9A-Fa-f]{2}|%/g, (m) => {
+              if (m.length === 3) {
+                try { return decodeURIComponent(m); } catch { return "\\uFFFD"; }
+              }
+              return "\\uFFFD";
+            });
+          }
+        }
         class URLSearchParams {
-          constructor(init) {
+          constructor(init, onChange) {
+            this._entries = [];
+            this._onChange = typeof onChange === "function" ? onChange : null;
+            this._load(init);
+          }
+          _load(init) {
             this._entries = [];
             if (typeof init === "string") {
               const s = init.startsWith("?") ? init.slice(1) : init;
               if (s) {
                 for (const part of s.split("&")) {
+                  if (!part) continue;
                   const idx = part.indexOf("=");
                   const k = idx === -1 ? part : part.slice(0, idx);
                   const v = idx === -1 ? "" : part.slice(idx + 1);
-                  this._entries.push([
-                    decodeURIComponent(k.replace(/\\+/g, " ")),
-                    decodeURIComponent(v.replace(/\\+/g, " ")),
-                  ]);
+                  this._entries.push([safeDecodeQueryPart(k), safeDecodeQueryPart(v)]);
                 }
               }
+            } else if (init instanceof URLSearchParams) {
+              for (const [k, v] of init._entries) this._entries.push([k, v]);
             } else if (Array.isArray(init)) {
               for (const [k, v] of init) this._entries.push([String(k), String(v)]);
             } else if (init && typeof init === "object") {
               for (const [k, v] of Object.entries(init)) this._entries.push([String(k), String(v)]);
             }
+          }
+          _notify() {
+            if (this._onChange) this._onChange(this.toString());
           }
           get(name) { const e = this._entries.find(([k]) => k === String(name)); return e ? e[1] : null; }
           getAll(name) { return this._entries.filter(([k]) => k === String(name)).map(([, v]) => v); }
@@ -411,9 +442,11 @@ export async function executeInSandbox(
             });
             if (found) { const e = this._entries.find(([ek]) => ek === k); if (e) e[1] = v; }
             else this._entries.push([k, v]);
+            this._notify();
           }
-          append(name, value) { this._entries.push([String(name), String(value)]); }
-          delete(name) { this._entries = this._entries.filter(([k]) => k !== String(name)); }
+          append(name, value) { this._entries.push([String(name), String(value)]); this._notify(); }
+          delete(name) { this._entries = this._entries.filter(([k]) => k !== String(name)); this._notify(); }
+          sort() { this._entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)); this._notify(); }
           entries() { return this._entries[Symbol.iterator](); }
           keys() { return this._entries.map(([k]) => k)[Symbol.iterator](); }
           values() { return this._entries.map(([, v]) => v)[Symbol.iterator](); }
@@ -424,20 +457,51 @@ export async function executeInSandbox(
         }
         class URL {
           constructor(input, base) {
-            const parsed = parseUrlHost(String(input), base === undefined ? undefined : String(base));
-            this.href = parsed.href;
-            this.origin = parsed.origin;
-            this.protocol = parsed.protocol;
-            this.username = parsed.username;
-            this.password = parsed.password;
-            this.host = parsed.host;
-            this.hostname = parsed.hostname;
-            this.port = parsed.port;
-            this.pathname = parsed.pathname;
-            this.search = parsed.search;
-            this.hash = parsed.hash;
-            this.searchParams = new URLSearchParams(parsed.search);
+            this._parts = parseUrlHost(String(input), base === undefined ? undefined : String(base));
+            this.searchParams = new URLSearchParams(this._parts.search, (serialized) => {
+              this._parts.search = serialized ? "?" + serialized : "";
+              this._rebuildHref();
+            });
           }
+          _rebuildHref() {
+            const p = this._parts;
+            const auth = p.username || p.password ? p.username + (p.password ? ":" + p.password : "") + "@" : "";
+            const raw = p.protocol + "//" + auth + p.host + p.pathname + p.search + p.hash;
+            try {
+              this._parts = parseUrlHost(raw);
+            } catch {
+              p.href = raw;
+            }
+          }
+          get href() { return this._parts.href; }
+          set href(val) {
+            this._parts = parseUrlHost(String(val));
+            this.searchParams._load(this._parts.search);
+          }
+          get origin() { return this._parts.origin; }
+          get protocol() { return this._parts.protocol; }
+          set protocol(val) { this._parts.protocol = String(val).endsWith(":") ? String(val) : String(val) + ":"; this._rebuildHref(); }
+          get username() { return this._parts.username; }
+          set username(val) { this._parts.username = String(val); this._rebuildHref(); }
+          get password() { return this._parts.password; }
+          set password(val) { this._parts.password = String(val); this._rebuildHref(); }
+          get host() { return this._parts.host; }
+          set host(val) { this._parts.host = String(val); this._rebuildHref(); }
+          get hostname() { return this._parts.hostname; }
+          set hostname(val) { this._parts.hostname = String(val); this._parts.host = this._parts.port ? this._parts.hostname + ":" + this._parts.port : this._parts.hostname; this._rebuildHref(); }
+          get port() { return this._parts.port; }
+          set port(val) { this._parts.port = String(val); this._parts.host = this._parts.port ? this._parts.hostname + ":" + this._parts.port : this._parts.hostname; this._rebuildHref(); }
+          get pathname() { return this._parts.pathname; }
+          set pathname(val) { const s = String(val); this._parts.pathname = s.startsWith("/") ? s : "/" + s; this._rebuildHref(); }
+          get search() { return this._parts.search; }
+          set search(val) {
+            const s = String(val);
+            this._parts.search = s ? (s.startsWith("?") ? s : "?" + s) : "";
+            this.searchParams._load(this._parts.search);
+            this._rebuildHref();
+          }
+          get hash() { return this._parts.hash; }
+          set hash(val) { const s = String(val); this._parts.hash = s ? (s.startsWith("#") ? s : "#" + s) : ""; this._rebuildHref(); }
           toString() { return this.href; }
           toJSON() { return this.href; }
         }
