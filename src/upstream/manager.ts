@@ -570,31 +570,47 @@ export class UpstreamManager {
 
   async listAllResources(): Promise<Array<Record<string, unknown>>> {
     await this.discoverAllTools();
-    this.resourceUriToServer.clear();
-    const allResources: Array<Record<string, unknown>> = [];
     const entries = Array.from(this.clients.entries());
 
-    await Promise.allSettled(
+    const settled = await Promise.allSettled(
       entries.map(async ([rawServer, client]) => {
         const caps = client.getServerCapabilities();
-        if (!caps?.resources) return;
+        if (!caps?.resources) return { rawServer, resources: [] as Array<Record<string, unknown>> };
         try {
           const res = await withTimeout(
             client.listResources(),
             this.callTimeoutMs,
             `Listing resources from MCP "${rawServer}"`,
           );
-          for (const r of res.resources ?? []) {
-            if (!this.resourceUriToServer.has(r.uri)) {
-              this.resourceUriToServer.set(r.uri, rawServer);
-            }
-            allResources.push(r as Record<string, unknown>);
-          }
+          return {
+            rawServer,
+            resources: (res.resources ?? []) as Array<Record<string, unknown>>,
+          };
         } catch {
           // ignore servers that do not implement resources/list
+          return { rawServer, resources: [] as Array<Record<string, unknown>> };
         }
       }),
     );
+
+    const nextMap = new Map<string, string>();
+    const allResources: Array<Record<string, unknown>> = [];
+    for (const item of settled) {
+      if (item.status !== "fulfilled") continue;
+      const { rawServer, resources } = item.value;
+      for (const r of resources) {
+        const uri = typeof r.uri === "string" ? r.uri : undefined;
+        if (uri && !nextMap.has(uri)) {
+          nextMap.set(uri, rawServer);
+        }
+        allResources.push(r);
+      }
+    }
+
+    this.resourceUriToServer.clear();
+    for (const [uri, srv] of nextMap) {
+      this.resourceUriToServer.set(uri, srv);
+    }
 
     return allResources;
   }
@@ -618,31 +634,47 @@ export class UpstreamManager {
 
   async listAllPrompts(): Promise<Array<Record<string, unknown>>> {
     await this.discoverAllTools();
-    this.promptNameToServer.clear();
-    const allPrompts: Array<Record<string, unknown>> = [];
     const entries = Array.from(this.clients.entries());
 
-    await Promise.allSettled(
+    const settled = await Promise.allSettled(
       entries.map(async ([rawServer, client]) => {
         const caps = client.getServerCapabilities();
-        if (!caps?.prompts) return;
+        if (!caps?.prompts) return { rawServer, prompts: [] as Array<Record<string, unknown>> };
         try {
           const res = await withTimeout(
             client.listPrompts(),
             this.callTimeoutMs,
             `Listing prompts from MCP "${rawServer}"`,
           );
-          for (const p of res.prompts ?? []) {
-            if (!this.promptNameToServer.has(p.name)) {
-              this.promptNameToServer.set(p.name, rawServer);
-            }
-            allPrompts.push(p as Record<string, unknown>);
-          }
+          return {
+            rawServer,
+            prompts: (res.prompts ?? []) as Array<Record<string, unknown>>,
+          };
         } catch {
           // ignore servers that do not implement prompts/list
+          return { rawServer, prompts: [] as Array<Record<string, unknown>> };
         }
       }),
     );
+
+    const nextMap = new Map<string, string>();
+    const allPrompts: Array<Record<string, unknown>> = [];
+    for (const item of settled) {
+      if (item.status !== "fulfilled") continue;
+      const { rawServer, prompts } = item.value;
+      for (const p of prompts) {
+        const name = typeof p.name === "string" ? p.name : undefined;
+        if (name && !nextMap.has(name)) {
+          nextMap.set(name, rawServer);
+        }
+        allPrompts.push(p);
+      }
+    }
+
+    this.promptNameToServer.clear();
+    for (const [name, srv] of nextMap) {
+      this.promptNameToServer.set(name, srv);
+    }
 
     return allPrompts;
   }

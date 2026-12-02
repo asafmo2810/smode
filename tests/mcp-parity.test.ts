@@ -132,9 +132,15 @@ describe("1. Tool execution parity (direct MCP vs smode)", () => {
       const smodeImg = (await smode.client.callTool({
         name: "execute",
         arguments: { code: `return await mcp.parity.return_image({});` },
-      })) as { content: Array<{ type: string; mimeType?: string }> };
+      })) as { content: Array<{ type: string; mimeType?: string; data?: string; text?: string }> };
 
-      expect(smodeImg.content.some((b) => b.type === "image")).toBe(true);
+      const imgBlock = smodeImg.content.find((b) => b.type === "image");
+      expect(imgBlock).toBeDefined();
+      expect(imgBlock?.mimeType).toBe("image/png");
+      expect(typeof imgBlock?.data).toBe("string");
+      // Raw base64 must not be duplicated into the JSON text block
+      expect(smodeImg.content[0].text).not.toContain(imgBlock!.data!);
+      expect(smodeImg.content[0].text).toContain("attached as MCP image content block");
     },
   );
 

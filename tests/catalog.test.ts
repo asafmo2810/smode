@@ -172,5 +172,21 @@ describe("BM25 + synonym catalog search & output shape inference", () => {
     expect(updated.length).toBe(1);
     expect(updated[0].tool.name).toBe("deploy_service");
     expect(rankToolsBm25([toolV2], "staging").length).toBe(0);
+
+    // Annotation-only update must also invalidate cached index
+    const toolReadOnly: UpstreamToolInfo = { ...toolV2, annotations: { readOnlyHint: true } };
+    const toolDestructive: UpstreamToolInfo = { ...toolV2, annotations: { destructiveHint: true } };
+    expect(searchToolCatalog([toolReadOnly], statuses, { query: "primary" })).toContain("[read-only]");
+    expect(searchToolCatalog([toolDestructive], statuses, { query: "primary" })).toContain("[destructive]");
+
+    // Unknown or scoped server zero-hit overview must not emit malformed `: , +N more`
+    const multiStatuses: ServerConnectionStatus[] = [
+      { name: "dyn", jsName: "dyn", transport: "stdio", status: "connected", toolCount: 1 },
+      { name: "other", jsName: "other", transport: "stdio", status: "connected", toolCount: 25 },
+    ];
+    const unknownSrv = searchToolCatalog([], multiStatuses, { server: "typo_srv", query: "invoices" });
+    expect(unknownSrv).toContain('Unknown server "typo_srv"');
+    expect(unknownSrv).toContain("- other (connected, 25 tools)");
+    expect(unknownSrv).not.toContain(": , +");
   });
 });

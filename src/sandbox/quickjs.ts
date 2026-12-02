@@ -1,7 +1,6 @@
 import { stripTypeScriptTypes } from "node:module";
 import {
   getQuickJS,
-  QuickJSContext,
   QuickJSDeferredPromise,
   QuickJSHandle,
   QuickJSWASMModule,
@@ -46,11 +45,139 @@ export interface SandboxExecutionMetrics {
 export interface SandboxExecuteResult {
   ok: boolean;
   result?: unknown;
+  multimodal?: Array<Record<string, unknown>>;
   logs: string[];
   error?: string;
   truncated?: boolean;
   metrics: SandboxExecutionMetrics;
 }
+
+export function isMultimodalContentBlock(item: unknown): item is Record<string, unknown> {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  const block = item as Record<string, unknown>;
+  if (
+    (block.type === "image" || block.type === "audio") &&
+    typeof block.data === "string" &&
+    typeof block.mimeType === "string"
+  ) {
+    return true;
+  }
+  if (
+    block.type === "resource" &&
+    block.resource &&
+    typeof block.resource === "object" &&
+    !Array.isArray(block.resource) &&
+    typeof (block.resource as Record<string, unknown>).uri === "string"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function extractMultimodalContentBlocks(
+  value: unknown,
+  depth = 0,
+): Array<Record<string, unknown>> {
+  if (depth > 4 || !value || typeof value !== "object") return [];
+  if (isMultimodalContentBlock(value)) {
+    return [value];
+  }
+  if (Array.isArray(value)) {
+    const out: Array<Record<string, unknown>> = [];
+    for (const item of value) {
+      out.push(...extractMultimodalContentBlocks(item, depth + 1));
+    }
+    return out;
+  }
+  const out: Array<Record<string, unknown>> = [];
+  for (const propVal of Object.values(value as Record<string, unknown>)) {
+    out.push(...extractMultimodalContentBlocks(propVal, depth + 1));
+  }
+  return out;
+}
+
+export function redactMultimodalForText(value: unknown, depth = 0): unknown {
+  if (depth > 4 || !value || typeof value !== "object") return value;
+  if (isMultimodalContentBlock(value)) {
+    if (value.type === "image" || value.type === "audio") {
+      const dataLen = (value.data as string).length;
+      return {
+        ...value,
+        data: `[attached as MCP ${String(value.type)} content block (${dataLen} base64 chars)]`,
+      };
+    }
+    const resObj = value.resource as Record<string, unknown>;
+    if (typeof resObj.blob === "string") {
+      return {
+        ...value,
+        resource: {
+          ...resObj,
+          blob: `[attached as MCP resource content block (${resObj.blob.length} base64 chars)]`,
+        },
+      };
+    }
+    if (typeof resObj.text === "string" && resObj.text.length > 4096) {
+      return {
+        ...value,
+        resource: {
+          ...resObj,
+          text: `[attached as MCP resource content block (${resObj.text.length} chars)]`,
+        },
+      };
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactMultimodalForText(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = redactMultimodalForText(v, depth + 1);
+  }
+  return out;
+}
+
+const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
+
+function decodeFormComponent(raw: string): string {
+  const spaced = raw.replace(/\+/g, " ");
+  if (!spaced.includes("%")) return spaced;
+  return spaced.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    const bytes = new Uint8Array(run.length / 3);
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
+    }
+    return utf8Decoder.decode(bytes);
+  });
+}
+
+function serializeUrlParts(u: URL): Record<string, string> {
+  return {
+    href: u.href,
+    origin: u.origin,
+    protocol: u.protocol,
+    username: u.username,
+    password: u.password,
+    host: u.host,
+    hostname: u.hostname,
+    port: u.port,
+    pathname: u.pathname,
+    search: u.search,
+    hash: u.hash,
+  };
+}
+
+const MUTABLE_URL_PROPS = new Set([
+  "protocol",
+  "username",
+  "password",
+  "host",
+  "hostname",
+  "port",
+  "pathname",
+  "search",
+  "hash",
+]);
 
 function stripTsIfNeeded(code: string): string {
   try {
@@ -62,24 +189,6 @@ function stripTsIfNeeded(code: string): string {
       return code;
     }
   }
-}
-
-function marshalJsonIntoVm(vm: QuickJSContext, value: unknown): QuickJSHandle {
-  if (value === undefined) {
-    return vm.undefined;
-  }
-  const jsonStr = JSON.stringify(value);
-  if (jsonStr === undefined) {
-    return vm.undefined;
-  }
-  const jsonGlobal = vm.getProp(vm.global, "JSON");
-  const parseFn = vm.getProp(jsonGlobal, "parse");
-  const strHandle = vm.newString(jsonStr);
-  const callRes = vm.callFunction(parseFn, jsonGlobal, strHandle);
-  strHandle.dispose();
-  parseFn.dispose();
-  jsonGlobal.dispose();
-  return vm.unwrapResult(callRes);
 }
 
 function formatLogArg(val: unknown): string {
@@ -145,6 +254,49 @@ export async function executeInSandbox(
   });
 
   const vm = runtime.newContext();
+  const hostJsonGlobal = vm.getProp(vm.global, "JSON");
+  const hostJsonStringify = vm.getProp(hostJsonGlobal, "stringify");
+  const hostJsonParse = vm.getProp(hostJsonGlobal, "parse");
+
+  const marshalJsonIntoVm = (value: unknown): QuickJSHandle => {
+    if (value === undefined) {
+      return vm.undefined;
+    }
+    const jsonStr = JSON.stringify(value);
+    if (jsonStr === undefined) {
+      return vm.undefined;
+    }
+    const strHandle = vm.newString(jsonStr);
+    const callRes = vm.callFunction(hostJsonParse, hostJsonGlobal, strHandle);
+    strHandle.dispose();
+    return vm.unwrapResult(callRes);
+  };
+
+  const stringifyVmHandle = (
+    handle: QuickJSHandle,
+  ): { ok: true; json: string | undefined } | { ok: false; error: string } => {
+    if (vm.typeof(handle) === "undefined") {
+      return { ok: true, json: undefined };
+    }
+    const stringifyRes = vm.callFunction(hostJsonStringify, hostJsonGlobal, handle);
+    if (stringifyRes.error) {
+      const errVal = vm.dump(stringifyRes.error);
+      stringifyRes.error.dispose();
+      const msg =
+        errVal && typeof errVal === "object" && "message" in errVal
+          ? String((errVal as { message: unknown }).message)
+          : String(errVal);
+      return { ok: false, error: msg };
+    }
+    if (vm.typeof(stringifyRes.value) === "undefined") {
+      stringifyRes.value.dispose();
+      return { ok: true, json: undefined };
+    }
+    const json = vm.getString(stringifyRes.value);
+    stringifyRes.value.dispose();
+    return { ok: true, json };
+  };
+
   const pendingPromises = new Set<QuickJSDeferredPromise>();
   const activeTimers = new Map<number, { timer: NodeJS.Timeout; handles: QuickJSHandle[] }>();
   let nextTimerId = 1;
@@ -229,7 +381,7 @@ export async function executeInSandbox(
         });
         if (disposed || timedOut) return;
         try {
-          const valH = marshalJsonIntoVm(vm, res.parsed);
+          const valH = marshalJsonIntoVm(res.parsed);
           promise.resolve(valH);
           valH.dispose();
         } catch (marshalErr) {
@@ -371,35 +523,24 @@ export async function executeInSandbox(
       const input = String(inputH ? vm.dump(inputH) : "");
       const baseVal = baseH ? vm.dump(baseH) : undefined;
       const u = baseVal !== undefined ? new URL(input, String(baseVal)) : new URL(input);
-      return marshalJsonIntoVm(vm, {
-        href: u.href,
-        origin: u.origin,
-        protocol: u.protocol,
-        username: u.username,
-        password: u.password,
-        host: u.host,
-        hostname: u.hostname,
-        port: u.port,
-        pathname: u.pathname,
-        search: u.search,
-        hash: u.hash,
-      });
+      return marshalJsonIntoVm(serializeUrlParts(u));
+    });
+    const mutateUrlHostFn = vm.newFunction("__mutateUrlHost", (hrefH, propH, valH) => {
+      const href = String(hrefH ? vm.dump(hrefH) : "");
+      const prop = String(propH ? vm.dump(propH) : "");
+      const val = String(valH ? vm.dump(valH) : "");
+      const u = new URL(href);
+      if (MUTABLE_URL_PROPS.has(prop)) {
+        (u as unknown as Record<string, string>)[prop] = val;
+      }
+      return marshalJsonIntoVm(serializeUrlParts(u));
+    });
+    const decodeFormPartFn = vm.newFunction("__decodeFormPart", (rawH) => {
+      const raw = String(rawH ? vm.dump(rawH) : "");
+      return vm.newString(decodeFormComponent(raw));
     });
     const urlShimRes = vm.evalCode(
-      `(function(parseUrlHost) {
-        function safeDecodeQueryPart(raw) {
-          const spaced = raw.replace(/\\+/g, " ");
-          try {
-            return decodeURIComponent(spaced);
-          } catch {
-            return spaced.replace(/%[0-9A-Fa-f]{2}|%/g, (m) => {
-              if (m.length === 3) {
-                try { return decodeURIComponent(m); } catch { return "\\uFFFD"; }
-              }
-              return "\\uFFFD";
-            });
-          }
-        }
+      `(function(parseUrlHost, mutateUrlHost, decodeFormPart) {
         class URLSearchParams {
           constructor(init, onChange) {
             this._entries = [];
@@ -416,7 +557,7 @@ export async function executeInSandbox(
                   const idx = part.indexOf("=");
                   const k = idx === -1 ? part : part.slice(0, idx);
                   const v = idx === -1 ? "" : part.slice(idx + 1);
-                  this._entries.push([safeDecodeQueryPart(k), safeDecodeQueryPart(v)]);
+                  this._entries.push([decodeFormPart(k), decodeFormPart(v)]);
                 }
               }
             } else if (init instanceof URLSearchParams) {
@@ -459,19 +600,8 @@ export async function executeInSandbox(
           constructor(input, base) {
             this._parts = parseUrlHost(String(input), base === undefined ? undefined : String(base));
             this.searchParams = new URLSearchParams(this._parts.search, (serialized) => {
-              this._parts.search = serialized ? "?" + serialized : "";
-              this._rebuildHref();
+              this._parts = mutateUrlHost(this._parts.href, "search", serialized ? "?" + serialized : "");
             });
-          }
-          _rebuildHref() {
-            const p = this._parts;
-            const auth = p.username || p.password ? p.username + (p.password ? ":" + p.password : "") + "@" : "";
-            const raw = p.protocol + "//" + auth + p.host + p.pathname + p.search + p.hash;
-            try {
-              this._parts = parseUrlHost(raw);
-            } catch {
-              p.href = raw;
-            }
           }
           get href() { return this._parts.href; }
           set href(val) {
@@ -480,28 +610,26 @@ export async function executeInSandbox(
           }
           get origin() { return this._parts.origin; }
           get protocol() { return this._parts.protocol; }
-          set protocol(val) { this._parts.protocol = String(val).endsWith(":") ? String(val) : String(val) + ":"; this._rebuildHref(); }
+          set protocol(val) { this._parts = mutateUrlHost(this._parts.href, "protocol", String(val)); }
           get username() { return this._parts.username; }
-          set username(val) { this._parts.username = String(val); this._rebuildHref(); }
+          set username(val) { this._parts = mutateUrlHost(this._parts.href, "username", String(val)); }
           get password() { return this._parts.password; }
-          set password(val) { this._parts.password = String(val); this._rebuildHref(); }
+          set password(val) { this._parts = mutateUrlHost(this._parts.href, "password", String(val)); }
           get host() { return this._parts.host; }
-          set host(val) { this._parts.host = String(val); this._rebuildHref(); }
+          set host(val) { this._parts = mutateUrlHost(this._parts.href, "host", String(val)); }
           get hostname() { return this._parts.hostname; }
-          set hostname(val) { this._parts.hostname = String(val); this._parts.host = this._parts.port ? this._parts.hostname + ":" + this._parts.port : this._parts.hostname; this._rebuildHref(); }
+          set hostname(val) { this._parts = mutateUrlHost(this._parts.href, "hostname", String(val)); }
           get port() { return this._parts.port; }
-          set port(val) { this._parts.port = String(val); this._parts.host = this._parts.port ? this._parts.hostname + ":" + this._parts.port : this._parts.hostname; this._rebuildHref(); }
+          set port(val) { this._parts = mutateUrlHost(this._parts.href, "port", String(val)); }
           get pathname() { return this._parts.pathname; }
-          set pathname(val) { const s = String(val); this._parts.pathname = s.startsWith("/") ? s : "/" + s; this._rebuildHref(); }
+          set pathname(val) { this._parts = mutateUrlHost(this._parts.href, "pathname", String(val)); }
           get search() { return this._parts.search; }
           set search(val) {
-            const s = String(val);
-            this._parts.search = s ? (s.startsWith("?") ? s : "?" + s) : "";
+            this._parts = mutateUrlHost(this._parts.href, "search", String(val));
             this.searchParams._load(this._parts.search);
-            this._rebuildHref();
           }
           get hash() { return this._parts.hash; }
-          set hash(val) { const s = String(val); this._parts.hash = s ? (s.startsWith("#") ? s : "#" + s) : ""; this._rebuildHref(); }
+          set hash(val) { this._parts = mutateUrlHost(this._parts.href, "hash", String(val)); }
           toString() { return this.href; }
           toJSON() { return this.href; }
         }
@@ -511,7 +639,13 @@ export async function executeInSandbox(
       "url-shim.js",
     );
     if (!urlShimRes.error) {
-      const initRes = vm.callFunction(urlShimRes.value, vm.undefined, parseUrlHostFn);
+      const initRes = vm.callFunction(
+        urlShimRes.value,
+        vm.undefined,
+        parseUrlHostFn,
+        mutateUrlHostFn,
+        decodeFormPartFn,
+      );
       if (initRes.error) initRes.error.dispose();
       else initRes.value.dispose();
       urlShimRes.value.dispose();
@@ -519,6 +653,8 @@ export async function executeInSandbox(
       urlShimRes.error.dispose();
     }
     parseUrlHostFn.dispose();
+    mutateUrlHostFn.dispose();
+    decodeFormPartFn.dispose();
 
     // 2. Setup `mcp` global namespace: `mcp.<server>.<tool>(args)` and `mcp.call(server, tool, args)`
     const mcpObj = vm.newObject();
@@ -536,18 +672,28 @@ export async function executeInSandbox(
       if (fnArgs.length === 0) {
         return { ok: true, args: {} };
       }
-      let rawArgs: unknown;
-      try {
-        rawArgs = vm.dump(fnArgs[0]);
-      } catch (err) {
-        return {
-          ok: false,
-          error: `Invalid arguments for ${label}: ${err instanceof Error ? err.message : String(err)}`,
-        };
-      }
-      if (rawArgs === undefined) {
+      const argH = fnArgs[0];
+      const argType = vm.typeof(argH);
+      if (argType === "undefined") {
         return { ok: true, args: {} };
       }
+      if (argType !== "object") {
+        return {
+          ok: false,
+          error: `Invalid arguments for ${label}: expected a plain object, received ${argType}.`,
+        };
+      }
+      const stringified = stringifyVmHandle(argH);
+      if (!stringified.ok) {
+        return {
+          ok: false,
+          error: `Invalid arguments for ${label}: arguments are not JSON-serializable (${stringified.error}).`,
+        };
+      }
+      if (stringified.json === undefined) {
+        return { ok: true, args: {} };
+      }
+      const rawArgs: unknown = JSON.parse(stringified.json);
       if (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
         const receivedType = rawArgs === null ? "null" : Array.isArray(rawArgs) ? "array" : typeof rawArgs;
         return {
@@ -673,38 +819,21 @@ export async function executeInSandbox(
     let rawResult: unknown;
     let serialized: string;
     try {
-      if (vm.typeof(settledOrTimeout.value) === "undefined") {
+      const stringified = stringifyVmHandle(settledOrTimeout.value);
+      if (!stringified.ok) {
+        return {
+          ok: false,
+          logs,
+          error: `Result is not JSON-serializable: ${stringified.error}`,
+          metrics: buildMetrics(0),
+        };
+      }
+      if (stringified.json === undefined) {
         rawResult = undefined;
         serialized = "null";
       } else {
-        const jsonGlobal = vm.getProp(vm.global, "JSON");
-        const stringifyFn = vm.getProp(jsonGlobal, "stringify");
-        const stringifyRes = vm.callFunction(stringifyFn, jsonGlobal, settledOrTimeout.value);
-        stringifyFn.dispose();
-        jsonGlobal.dispose();
-        if (stringifyRes.error) {
-          const errVal = vm.dump(stringifyRes.error);
-          stringifyRes.error.dispose();
-          const msg =
-            errVal && typeof errVal === "object" && "message" in errVal
-              ? String((errVal as { message: unknown }).message)
-              : String(errVal);
-          return {
-            ok: false,
-            logs,
-            error: `Result is not JSON-serializable: ${msg}`,
-            metrics: buildMetrics(0),
-          };
-        }
-        if (vm.typeof(stringifyRes.value) === "undefined") {
-          stringifyRes.value.dispose();
-          rawResult = undefined;
-          serialized = "null";
-        } else {
-          serialized = vm.getString(stringifyRes.value);
-          stringifyRes.value.dispose();
-          rawResult = JSON.parse(serialized);
-        }
+        serialized = stringified.json;
+        rawResult = JSON.parse(serialized);
       }
     } catch (serializeErr) {
       const msg = serializeErr instanceof Error ? serializeErr.message : String(serializeErr);
@@ -727,21 +856,37 @@ export async function executeInSandbox(
       };
     }
 
+    const multimodal = extractMultimodalContentBlocks(rawResult);
     let result = rawResult;
     let truncated = false;
     let outputBytes = Buffer.byteLength(serialized, "utf8");
 
-    if (outputBytes > maxOutputBytes) {
+    if (multimodal.length > 0 && outputBytes > maxOutputBytes) {
+      const redacted = redactMultimodalForText(rawResult);
+      const redactedJson = JSON.stringify(redacted ?? null);
+      const redactedBytes = Buffer.byteLength(redactedJson, "utf8");
+      if (redactedBytes <= maxOutputBytes) {
+        result = redacted;
+        outputBytes = redactedBytes;
+      } else {
+        truncated = true;
+        const sliced = Buffer.from(redactedJson, "utf8").subarray(0, maxOutputBytes).toString("utf8");
+        result =
+          sliced + `\n... [output truncated from ${redactedBytes} bytes to ${maxOutputBytes} bytes]`;
+        outputBytes = maxOutputBytes;
+      }
+    } else if (outputBytes > maxOutputBytes) {
       truncated = true;
+      const sliced = Buffer.from(serialized, "utf8").subarray(0, maxOutputBytes).toString("utf8");
       result =
-        serialized.slice(0, maxOutputBytes) +
-        `\n... [output truncated from ${outputBytes} bytes to ${maxOutputBytes} bytes]`;
+        sliced + `\n... [output truncated from ${outputBytes} bytes to ${maxOutputBytes} bytes]`;
       outputBytes = maxOutputBytes;
     }
 
     return {
       ok: true,
       result,
+      ...(multimodal.length > 0 ? { multimodal } : {}),
       logs,
       ...(truncated ? { truncated: true } : {}),
       metrics: buildMetrics(outputBytes),
@@ -759,6 +904,9 @@ export async function executeInSandbox(
       if (p.alive) p.dispose();
     }
     pendingPromises.clear();
+    hostJsonParse.dispose();
+    hostJsonStringify.dispose();
+    hostJsonGlobal.dispose();
     vm.dispose();
     runtime.dispose();
   }

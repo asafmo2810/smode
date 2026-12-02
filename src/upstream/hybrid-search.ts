@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -523,6 +523,29 @@ interface EmbeddingCacheFile {
 }
 
 const MAX_CACHE_ENTRIES = 5_000;
+const MAX_MEMORY_CACHE_FILES = 8;
+
+interface MemoryDiskCacheSnapshot {
+  mtimeMs: number;
+  size: number;
+  entries: Record<string, EmbeddingCacheEntry>;
+}
+
+const MEMORY_DISK_CACHE = new Map<string, MemoryDiskCacheSnapshot>();
+
+export function clearEmbeddingMemoryCache(): void {
+  MEMORY_DISK_CACHE.clear();
+}
+
+function setMemoryDiskCache(cachePath: string, snapshot: MemoryDiskCacheSnapshot): void {
+  if (MEMORY_DISK_CACHE.has(cachePath)) {
+    MEMORY_DISK_CACHE.delete(cachePath);
+  } else if (MEMORY_DISK_CACHE.size >= MAX_MEMORY_CACHE_FILES) {
+    const oldest = MEMORY_DISK_CACHE.keys().next().value;
+    if (oldest !== undefined) MEMORY_DISK_CACHE.delete(oldest);
+  }
+  MEMORY_DISK_CACHE.set(cachePath, snapshot);
+}
 
 export function getDefaultEmbeddingCachePath(): string {
   return path.join(os.homedir(), ".smode", "cache", "embeddings.json");
@@ -530,13 +553,26 @@ export function getDefaultEmbeddingCachePath(): string {
 
 async function readDiskCache(cachePath: string): Promise<Record<string, EmbeddingCacheEntry>> {
   try {
+    const st = await stat(cachePath);
+    const mem = MEMORY_DISK_CACHE.get(cachePath);
+    if (mem && mem.mtimeMs === st.mtimeMs && mem.size === st.size) {
+      setMemoryDiskCache(cachePath, mem);
+      return { ...mem.entries };
+    }
+
     const raw = await readFile(cachePath, "utf8");
     const parsed = JSON.parse(raw) as Partial<EmbeddingCacheFile>;
     if (parsed && parsed.version === 1 && parsed.entries && typeof parsed.entries === "object") {
-      return parsed.entries;
+      setMemoryDiskCache(cachePath, {
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        entries: { ...parsed.entries },
+      });
+      return { ...parsed.entries };
     }
     return {};
   } catch {
+    MEMORY_DISK_CACHE.delete(cachePath);
     return {};
   }
 }
@@ -565,9 +601,15 @@ async function writeDiskCacheAtomic(
 
   const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   try {
-    await mkdir(path.dirname(cachePath), { recursive: true });
+    await mkdir(path.dirname(cachePath), { recursive: true, mode: 0o700 });
     await writeFile(tmpPath, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
     await rename(tmpPath, cachePath);
+    const st = await stat(cachePath);
+    setMemoryDiskCache(cachePath, {
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      entries: { ...trimmed },
+    });
   } catch {
     // Graceful fallback if disk I/O fails (e.g., read-only filesystem)
     try {

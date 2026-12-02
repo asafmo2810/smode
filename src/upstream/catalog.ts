@@ -358,7 +358,7 @@ export function jsonSchemaToTs(
 
   if (type === "array") {
     const itemType = s.items ? jsonSchemaToTs(s.items, depth + 1, root, visitedRefs) : "unknown";
-    return itemType.includes("|") ? `(${itemType})[]` : `${itemType}[]`;
+    return itemType.includes("|") || itemType.includes("&") ? `(${itemType})[]` : `${itemType}[]`;
   }
 
   if (type === "object" || s.properties) {
@@ -491,7 +491,8 @@ function fingerprintTools(tools: UpstreamToolInfo[]): string {
   for (const t of tools) {
     const inputStr = t.inputSchema ? JSON.stringify(t.inputSchema) : "";
     const outputStr = t.outputSchema ? JSON.stringify(t.outputSchema) : "";
-    acc += `${t.server}\0${t.jsServer}\0${t.name}\0${t.jsName}\0${t.description}\0${inputStr}\0${outputStr}\0${t.observedOutputShape ?? ""}\n`;
+    const annStr = t.annotations ? JSON.stringify(t.annotations) : "";
+    acc += `${t.server}\0${t.jsServer}\0${t.name}\0${t.jsName}\0${t.description}\0${inputStr}\0${outputStr}\0${t.observedOutputShape ?? ""}\0${annStr}\n`;
   }
   return `${tools.length}_${fnv1aHash(acc)}`;
 }
@@ -1118,36 +1119,53 @@ export function formatSearchMatches(
         .filter((t) => t.server === s.name)
         .map((t) => t.jsName)
         .slice(0, 12);
-      const more = s.toolCount > 12 ? `, +${s.toolCount - 12} more` : "";
-      lines.push(
-        `- ${s.jsName} [${s.status}, ${s.toolCount} tools]: ${serverTools.join(", ")}${more}`,
-      );
+      if (serverTools.length > 0) {
+        const more = s.toolCount > serverTools.length ? `, +${s.toolCount - serverTools.length} more` : "";
+        lines.push(`- ${s.jsName} [${s.status}, ${s.toolCount} tools]: ${serverTools.join(", ")}${more}`);
+      } else {
+        lines.push(`- ${s.jsName} [${s.status}, ${s.toolCount} tools]`);
+      }
     }
     return lines.join("\n");
   }
 
   if (scored.length === 0) {
-    const label = rawQuery || query.regex || "";
-    const nearMisses = rawQuery ? findNearMissTools(allTools, rawQuery, 5) : [];
-    if (nearMisses.length > 0) {
-      lines.push(`No exact matches for "${label}". Closest tools:`);
-      for (const t of nearMisses) {
-        const desc = t.description ? ` — ${t.description.replace(/\s+/g, " ").slice(0, 140)}` : "";
-        lines.push(`- mcp.${t.jsServer}.${t.jsName}${formatAnnotationTag(t)}${desc}`);
-      }
-      lines.push(`Showing server overview across ${allTools.length} tools:`);
+    const targetSrv = query.server?.trim().toLowerCase();
+    const matchedServerStatus = targetSrv
+      ? statuses.find(
+          (s) => s.name.toLowerCase() === targetSrv || s.jsName.toLowerCase() === targetSrv,
+        )
+      : undefined;
+
+    if (targetSrv && !matchedServerStatus) {
+      lines.push(`Unknown server "${query.server}". Available servers (${statuses.length}):`);
     } else {
-      lines.push(
-        `No direct matches for "${label}" across ${allTools.length} tools. Showing server overview (try broader terms or detail="summary"):`,
-      );
+      const label = rawQuery || query.regex || (query.server ? `server=${query.server}` : "");
+      const nearMisses = rawQuery ? findNearMissTools(allTools, rawQuery, 5) : [];
+      if (nearMisses.length > 0) {
+        lines.push(`No exact matches for "${label}". Closest tools:`);
+        for (const t of nearMisses) {
+          const desc = t.description ? ` — ${t.description.replace(/\s+/g, " ").slice(0, 140)}` : "";
+          lines.push(`- mcp.${t.jsServer}.${t.jsName}${formatAnnotationTag(t)}${desc}`);
+        }
+        lines.push(`Showing server overview across ${allTools.length} tools:`);
+      } else {
+        lines.push(
+          `No direct matches for "${label}" across ${allTools.length} tools. Showing server overview (try broader terms or detail="summary"):`,
+        );
+      }
     }
     for (const s of statuses) {
       const sample = allTools
         .filter((t) => t.server === s.name)
         .slice(0, 10)
         .map((t) => t.jsName);
-      const more = s.toolCount > 10 ? `, +${s.toolCount - 10} more` : "";
-      lines.push(`- ${s.jsName} (${s.toolCount} tools): ${sample.join(", ")}${more}`);
+      if (sample.length > 0) {
+        const more = s.toolCount > sample.length ? `, +${s.toolCount - sample.length} more` : "";
+        lines.push(`- ${s.jsName} (${s.toolCount} tools): ${sample.join(", ")}${more}`);
+      } else {
+        lines.push(`- ${s.jsName} (${s.status}, ${s.toolCount} tools)`);
+      }
     }
     return lines.join("\n");
   }

@@ -9,7 +9,11 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { loadRegistry } from "../registry.js";
-import { executeInSandbox } from "../sandbox/quickjs.js";
+import {
+  executeInSandbox,
+  extractMultimodalContentBlocks,
+  redactMultimodalForText,
+} from "../sandbox/quickjs.js";
 import { UpstreamServerConfig } from "../types.js";
 import {
   buildServerCapabilitySummary,
@@ -20,6 +24,7 @@ import {
   createEmbedderFromEnv,
   HybridSearchOptions,
   searchToolCatalogHybrid,
+  SemanticEmbedder,
 } from "../upstream/hybrid-search.js";
 import { UpstreamManager } from "../upstream/manager.js";
 
@@ -98,33 +103,6 @@ export const EXECUTE_TOOL_DEF = {
   },
 } as const;
 
-function isMultimodalContentBlock(item: unknown): item is Record<string, unknown> {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-  const block = item as Record<string, unknown>;
-  if ((block.type === "image" || block.type === "audio") && typeof block.data === "string" && typeof block.mimeType === "string") {
-    return true;
-  }
-  if (
-    block.type === "resource" &&
-    block.resource &&
-    typeof block.resource === "object" &&
-    typeof (block.resource as Record<string, unknown>).uri === "string"
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function extractMultimodalContentBlocks(result: unknown): Array<Record<string, unknown>> {
-  if (isMultimodalContentBlock(result)) {
-    return [result];
-  }
-  if (Array.isArray(result)) {
-    return result.filter(isMultimodalContentBlock);
-  }
-  return [];
-}
-
 export async function createSmodeServer(options: SmodeServerOptions): Promise<{
   server: Server;
   upstream: UpstreamManager;
@@ -140,6 +118,17 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
   }
 
   let cachedCapabilitySummary: string | null = null;
+  let cachedEnvEmbedder: SemanticEmbedder | undefined | null = null;
+
+  const resolveEmbedder = (): SemanticEmbedder | undefined => {
+    if (options.hybridSearch?.embedder) {
+      return options.hybridSearch.embedder;
+    }
+    if (cachedEnvEmbedder === null) {
+      cachedEnvEmbedder = createEmbedderFromEnv();
+    }
+    return cachedEnvEmbedder;
+  };
 
   const upstream = new UpstreamManager(configs, {
     connectTimeoutMs: options.connectTimeoutMs,
@@ -183,16 +172,22 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     if (cachedCapabilitySummary === null && serverMappings.length > 0) {
+      let raceTimer: NodeJS.Timeout | undefined;
       try {
         const res = await Promise.race([
           upstream.discoverAllTools(),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+          new Promise<null>((resolve) => {
+            raceTimer = setTimeout(() => resolve(null), 3000);
+            raceTimer.unref?.();
+          }),
         ]);
         if (res) {
           cachedCapabilitySummary = buildServerCapabilitySummary(res.tools, res.statuses);
         }
       } catch {
         // fall back to configured server names
+      } finally {
+        if (raceTimer) clearTimeout(raceTimer);
       }
     }
 
@@ -250,7 +245,7 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
         ? (
             await searchToolCatalogHybrid(tools, statuses, searchQuery, {
               ...options.hybridSearch,
-              embedder: options.hybridSearch?.embedder ?? createEmbedderFromEnv(),
+              embedder: resolveEmbedder(),
             })
           ).text
         : searchToolCatalog(tools, statuses, searchQuery);
@@ -276,9 +271,17 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
           ? "Script returned null/undefined; end your code with 'return <value>' to return structured data."
           : undefined;
 
+      const extraBlocks = execRes.ok
+        ? (execRes.multimodal ?? extractMultimodalContentBlocks(execRes.result))
+        : [];
+      const textResult =
+        execRes.ok && extraBlocks.length > 0
+          ? redactMultimodalForText(execRes.result)
+          : (execRes.result ?? null);
+
       const payload: Record<string, unknown> = {
         ok: execRes.ok,
-        ...(execRes.ok ? { result: execRes.result ?? null } : { error: execRes.error }),
+        ...(execRes.ok ? { result: textResult } : { error: execRes.error }),
         ...(missingReturnWarning ? { warning: missingReturnWarning } : {}),
         ...(execRes.logs.length > 0 ? { logs: execRes.logs } : {}),
         ...(execRes.truncated ? { truncated: true } : {}),
@@ -291,8 +294,6 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
           toolCallDetails: execRes.metrics.toolCallDetails,
         },
       };
-
-      const extraBlocks = execRes.ok ? extractMultimodalContentBlocks(execRes.result) : [];
 
       return {
         isError: !execRes.ok,

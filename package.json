@@ -14,6 +14,7 @@
   "scripts": {
     "build": "tsc && chmod +x dist/cli.js",
     "typecheck": "tsc --noEmit",
+    "pretest": "npm run build",
     "test": "vitest run",
     "bench": "node dist/cli.js bench",
     "bench:heavy": "node dist/cli.js bench --mode offline --preset heavy"

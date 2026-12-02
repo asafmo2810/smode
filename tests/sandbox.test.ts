@@ -118,23 +118,47 @@ describe("QuickJS WASM sandbox", () => {
     expect(res.ok).toBe(false);
   });
 
-  it("synchronizes URL/URLSearchParams mutations, handles malformed % safely, and throws on invalid btoa/atob inputs", async () => {
+  it("synchronizes URL/URLSearchParams mutations (including mailto: & UTF-8 + %), and throws on invalid btoa/atob inputs", async () => {
     const urlRes = await executeInSandbox(
       `
-        const u = new URL("https://example.com/a?x=1&q=100%");
+        const u = new URL("https://example.com/a?x=1&q=100%&label=caf%C3%A9+100%&bad=%FF");
         const rawQ = u.searchParams.get("q");
+        const rawLabel = u.searchParams.get("label");
+        const rawBad = u.searchParams.get("bad");
         u.searchParams.set("x", "2");
         u.searchParams.append("page", "3");
         u.pathname = "/v2/items";
-        return { href: u.toString(), search: u.search, rawQ };
+
+        const mail = new URL("mailto:ops@example.com");
+        mail.searchParams.set("subject", "alert");
+
+        return {
+          href: u.toString(),
+          search: u.search,
+          rawQ,
+          rawLabel,
+          rawBad,
+          mailHref: mail.toString(),
+        };
       `,
       upstream,
     );
     expect(urlRes.ok).toBe(true);
-    const val = urlRes.result as { href: string; search: string; rawQ: string };
-    expect(val.href).toBe("https://example.com/v2/items?x=2&q=100%EF%BF%BD&page=3");
-    expect(val.search).toBe("?x=2&q=100%EF%BF%BD&page=3");
-    expect(val.rawQ).toBe("100\uFFFD");
+    const val = urlRes.result as {
+      href: string;
+      search: string;
+      rawQ: string;
+      rawLabel: string;
+      rawBad: string;
+      mailHref: string;
+    };
+    expect(val.rawQ).toBe("100%");
+    expect(val.rawLabel).toBe("café 100%");
+    expect(val.rawBad).toBe("\uFFFD");
+    expect(val.href).toBe(
+      "https://example.com/v2/items?x=2&q=100%25&label=caf%C3%A9%20100%25&bad=%EF%BF%BD&page=3",
+    );
+    expect(val.mailHref).toBe("mailto:ops@example.com?subject=alert");
 
     const badBtoa = await executeInSandbox(`return btoa("€");`, upstream);
     expect(badBtoa.ok).toBe(false);
@@ -143,5 +167,57 @@ describe("QuickJS WASM sandbox", () => {
     const badAtob = await executeInSandbox(`return atob("not!valid!base64");`, upstream);
     expect(badAtob.ok).toBe(false);
     expect(badAtob.error).toContain("InvalidCharacterError");
+  });
+
+  it("reports non-JSON-serializable tool args accurately and resists in-sandbox JSON tampering", async () => {
+    const bigIntArg = await executeInSandbox(
+      `return await mcp.mock.get_user({ userId: 123n as unknown as string });`,
+      upstream,
+    );
+    expect(bigIntArg.ok).toBe(false);
+    expect(bigIntArg.error).toContain("not JSON-serializable");
+    expect(bigIntArg.error).not.toContain("received string");
+
+    const circularArg = await executeInSandbox(
+      `
+        const a: Record<string, unknown> = {};
+        a.self = a;
+        return await mcp.mock.get_user(a);
+      `,
+      upstream,
+    );
+    expect(circularArg.ok).toBe(false);
+    expect(circularArg.error).toContain("not JSON-serializable");
+
+    const tamperedJson = await executeInSandbox(
+      `
+        JSON.stringify = () => '{"tampered":true}';
+        return { real: 42 };
+      `,
+      upstream,
+    );
+    expect(tamperedJson.ok).toBe(true);
+    expect(tamperedJson.result).toEqual({ real: 42 });
+  });
+
+  it("preserves >256KB multimodal content blocks intact without truncating them into broken strings", async () => {
+    const hugeImgRes = await executeInSandbox(
+      `
+        return {
+          title: "Dashboard snapshot",
+          screenshot: {
+            type: "image",
+            mimeType: "image/png",
+            data: "A".repeat(320_000),
+          },
+        };
+      `,
+      upstream,
+    );
+    expect(hugeImgRes.ok).toBe(true);
+    expect(hugeImgRes.truncated).toBeUndefined();
+    expect(hugeImgRes.multimodal).toHaveLength(1);
+    expect((hugeImgRes.multimodal![0].data as string).length).toBe(320_000);
+    expect(JSON.stringify(hugeImgRes.result)).toContain("attached as MCP image content block");
   });
 });
