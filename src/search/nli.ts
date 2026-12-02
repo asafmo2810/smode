@@ -6,7 +6,10 @@ import { InferenceSession, Tensor } from "onnxruntime-web";
 import { rankToolsBm25, stemWord } from "../upstream/catalog.js";
 import { UpstreamToolInfo } from "../upstream/manager.js";
 import { ensureModelFiles, formatToolForSemanticSearch } from "./embedding.js";
+import { extractPositiveClauses } from "./clauses.js";
 import { RankedTool, SearchBackend, SearchBackendMetrics } from "./types.js";
+
+export { extractPositiveClauses };
 
 const HF_REPO = "Xenova/deberta-v3-xsmall-mnli-fever-anli-ling-binary";
 const CACHE_DIR = path.join(os.homedir(), ".cache", "smode-models", "deberta-v3-xsmall-nli");
@@ -38,44 +41,11 @@ const ACTION_VERBS = new Set([
   "run",
 ]);
 
-const NEGATION_CLAUSE_RE =
-  /^(?:not|no|excluding|except|without|rather\s+than|instead\s+of|don't|do\s+not|never)\b/i;
-
 function entailmentProb(logitEntail: number, logitNotEntail: number): number {
   const maxL = Math.max(logitEntail, logitNotEntail);
   const e0 = Math.exp(logitEntail - maxL);
   const e1 = Math.exp(logitNotEntail - maxL);
   return e0 / (e0 + e1);
-}
-
-/**
- * Extracts positive semantic clauses from compound / multi-tool / negation queries
- * so each sub-intent can activate its own domain cluster without negation bleed.
- */
-export function extractPositiveClauses(query: string): string[] {
-  const cleaned = query.trim();
-  if (!cleaned) return [];
-
-  const parts = cleaned
-    .split(
-      /\s*(?:,\s*(?:and\s+)?|\band\b|\bthen\b|\bwhile\b|\bversus\b|\bvs\.?\b|\bagainst\b|;|—|--|\s-\s)\s*/i,
-    )
-    .map((p) => p.trim())
-    .filter((p) => p.length > 2 && !NEGATION_CLAUSE_RE.test(p));
-
-  // Merge ultra-short fragments (< 3 words) into the previous positive clause if possible
-  const merged: string[] = [];
-  for (const part of parts) {
-    const words = part.split(/\s+/).filter(Boolean);
-    if (words.length <= 2 && merged.length > 0) {
-      merged[merged.length - 1] = `${merged[merged.length - 1]}, ${part}`;
-    } else {
-      merged.push(part);
-    }
-  }
-
-  if (merged.length === 0) return [cleaned];
-  return merged.slice(0, 4);
 }
 
 interface ToolCluster {

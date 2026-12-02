@@ -38,19 +38,24 @@ const STOPWORDS = new Set([
   "check",
   "get",
   "list",
+  "pull",
+  "show",
 ]);
 
 const SYNONYM_GROUPS: string[][] = [
-  ["invoice", "bill", "charge", "payment", "overdue", "unpaid", "past", "due", "billing", "finance"],
-  ["incident", "outage", "downtime", "degradation", "ongoing", "active", "open"],
+  ["invoice", "bill", "charge", "overdue", "unpaid", "receipt", "statement"],
+  ["payment", "card", "ach", "autopay", "bank"],
+  ["incident", "outage", "downtime", "degradation"],
+  ["active", "ongoing", "open"],
   ["alert", "alarm", "severe", "critical", "warning", "monitoring"],
-  ["runbook", "playbook", "remediation", "mitigation", "procedure"],
+  ["runbook", "playbook", "remediation", "mitigation", "procedure", "checklist"],
   ["team", "squad", "group", "department", "roster"],
-  ["pull", "request", "pr", "change", "merge", "git", "repo"],
+  ["pr", "merge", "git", "repo", "commit"],
   ["user", "account", "customer", "member", "owner", "person", "author", "handle"],
-  ["subscription", "plan", "membership", "tier", "seat", "allowance", "enterprise", "top"],
+  ["subscription", "plan", "membership", "tier", "seat", "allowance", "enterprise"],
   ["log", "trace", "audit", "event"],
   ["permission", "role", "rbac", "access"],
+  ["oncall", "pager", "rotation", "duty"],
 ];
 
 const SYNONYM_MAP = new Map<string, string[]>();
@@ -75,7 +80,7 @@ export function stemWord(raw: string): string {
   else if (w.endsWith("s") && !w.endsWith("ss") && !w.endsWith("us") && w.length > 3) {
     w = w.slice(0, -1);
   }
-  if (w.endsWith("ing") && w.length > 5) w = w.slice(0, -3);
+  if (w.endsWith("ing") && w.length > 5 && !w.endsWith("lling")) w = w.slice(0, -3);
   else if (w.endsWith("ed") && w.length > 4) w = w.slice(0, -2);
   return w;
 }
@@ -163,56 +168,110 @@ interface IndexedTool {
   serverTokens: Set<string>;
   descTokens: Set<string>;
   paramTokens: Set<string>;
+  requiredParamTokens: Set<string>;
+  requiredParamNames: string[];
   allTokens: Set<string>;
   docLen: number;
 }
 
-function buildToolIndex(tools: UpstreamToolInfo[]): {
+interface ToolIndex {
   docs: IndexedTool[];
   idf: Map<string, number>;
   avgDocLen: number;
-} {
+}
+
+const toolDocCache = new WeakMap<UpstreamToolInfo, { desc: string; indexed: IndexedTool }>();
+const arrayIndexCache = new WeakMap<
+  UpstreamToolInfo[],
+  { tools: UpstreamToolInfo[]; descs: string[]; index: ToolIndex }
+>();
+let lastArrayIndexCache: { tools: UpstreamToolInfo[]; descs: string[]; index: ToolIndex } | null = null;
+
+function indexSingleTool(tool: UpstreamToolInfo): IndexedTool {
+  const cached = toolDocCache.get(tool);
+  if (cached && cached.desc === tool.description) {
+    return cached.indexed;
+  }
+
+  const nameTokens = new Set(tokenizeText(tool.name));
+  const serverTokens = new Set([...tokenizeText(tool.server), ...tokenizeText(tool.jsServer)]);
+  const descTokens = new Set(tokenizeText(tool.description));
+  const propText = Object.entries((tool.inputSchema?.properties ?? {}) as Record<string, unknown>)
+    .map(([k, v]) => {
+      if (!v || typeof v !== "object") return k;
+      const propObj = v as { description?: unknown; enum?: unknown };
+      const rawDesc = typeof propObj.description === "string" ? propObj.description : "";
+      const cleanDesc = rawDesc
+        .replace(/\(\s*e\.g\.?[^)]*\)/gi, " ")
+        .replace(/\be\.g\.?,?\s+[a-z0-9_.-]+/gi, " ");
+      const enums = Array.isArray(propObj.enum) ? propObj.enum.map(String).join(" ") : "";
+      return `${k} ${cleanDesc} ${enums}`;
+    })
+    .join(" ");
+  const paramTokens = new Set(tokenizeText(propText));
+
+  const requiredList = Array.isArray(tool.inputSchema?.required)
+    ? tool.inputSchema.required.filter((r): r is string => typeof r === "string")
+    : [];
+  const requiredParamTokens = new Set(tokenizeText(requiredList.join(" ")));
+  const requiredParamNames = requiredList.map((r) => r.toLowerCase());
+
+  const allTokens = new Set<string>([
+    ...nameTokens,
+    ...serverTokens,
+    ...descTokens,
+    ...paramTokens,
+  ]);
+  const docLen = Math.max(1, nameTokens.size * 2 + descTokens.size + paramTokens.size);
+
+  const indexed: IndexedTool = {
+    tool,
+    nameTokens,
+    serverTokens,
+    descTokens,
+    paramTokens,
+    requiredParamTokens,
+    requiredParamNames,
+    allTokens,
+    docLen,
+  };
+  toolDocCache.set(tool, { desc: tool.description, indexed });
+  return indexed;
+}
+
+function isSameToolList(
+  cached: { tools: UpstreamToolInfo[]; descs: string[] },
+  tools: UpstreamToolInfo[],
+): boolean {
+  if (cached.tools.length !== tools.length) return false;
+  for (let i = 0; i < tools.length; i++) {
+    if (cached.tools[i] !== tools[i] || cached.descs[i] !== tools[i].description) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildToolIndex(tools: UpstreamToolInfo[]): ToolIndex {
+  const byArray = arrayIndexCache.get(tools);
+  if (byArray && isSameToolList(byArray, tools)) {
+    return byArray.index;
+  }
+  if (lastArrayIndexCache && isSameToolList(lastArrayIndexCache, tools)) {
+    return lastArrayIndexCache.index;
+  }
+
   const df = new Map<string, number>();
   const docs: IndexedTool[] = [];
   let totalLen = 0;
 
   for (const tool of tools) {
-    const nameTokens = new Set(tokenizeText(tool.name));
-    const serverTokens = new Set([...tokenizeText(tool.server), ...tokenizeText(tool.jsServer)]);
-    const descTokens = new Set(tokenizeText(tool.description));
-    const propText = Object.entries((tool.inputSchema?.properties ?? {}) as Record<string, unknown>)
-      .map(([k, v]) => {
-        if (!v || typeof v !== "object") return k;
-        const propObj = v as { description?: unknown; enum?: unknown };
-        const d = typeof propObj.description === "string" ? propObj.description : "";
-        const enums = Array.isArray(propObj.enum) ? propObj.enum.map(String).join(" ") : "";
-        return `${k} ${d} ${enums}`;
-      })
-      .join(" ");
-    const paramTokens = new Set(tokenizeText(propText));
-
-    const allTokens = new Set<string>([
-      ...nameTokens,
-      ...serverTokens,
-      ...descTokens,
-      ...paramTokens,
-    ]);
-
-    for (const tok of allTokens) {
+    const doc = indexSingleTool(tool);
+    for (const tok of doc.allTokens) {
       df.set(tok, (df.get(tok) ?? 0) + 1);
     }
-
-    const docLen = Math.max(1, nameTokens.size * 2 + descTokens.size + paramTokens.size);
-    totalLen += docLen;
-    docs.push({
-      tool,
-      nameTokens,
-      serverTokens,
-      descTokens,
-      paramTokens,
-      allTokens,
-      docLen,
-    });
+    totalLen += doc.docLen;
+    docs.push(doc);
   }
 
   const N = Math.max(1, docs.length);
@@ -222,11 +281,58 @@ function buildToolIndex(tools: UpstreamToolInfo[]): {
     idf.set(term, Math.log(1 + (N - freq + 0.5) / (freq + 0.5)));
   }
 
-  return {
+  const index: ToolIndex = {
     docs,
     idf,
     avgDocLen: totalLen / Math.max(1, docs.length),
   };
+  const entry = {
+    tools: tools.slice(),
+    descs: tools.map((t) => t.description),
+    index,
+  };
+  arrayIndexCache.set(tools, entry);
+  lastArrayIndexCache = entry;
+  return index;
+}
+
+function extractEntityIdPrefixes(rawQuery: string): string[] {
+  const prefixes = new Set<string>();
+  const idRegex = /\b([a-z]{3,5})[_-]\d+\b/gi;
+  for (const m of rawQuery.matchAll(idRegex)) {
+    prefixes.add(m[1].toLowerCase());
+  }
+  if (/\bpr\s*#?\d+\b/i.test(rawQuery)) {
+    prefixes.add("pr");
+  }
+  return Array.from(prefixes);
+}
+
+function isOrderedAbbrev(abbrev: string, word: string): boolean {
+  if (!word.startsWith(abbrev[0])) return false;
+  let pos = 0;
+  for (let i = 0; i < abbrev.length; i++) {
+    const idx = word.indexOf(abbrev[i], pos);
+    if (idx === -1) return false;
+    pos = idx + 1;
+  }
+  return true;
+}
+
+function matchesRequiredIdPrefix(doc: IndexedTool, prefixes: string[]): boolean {
+  if (prefixes.length === 0 || doc.requiredParamNames.length === 0) return false;
+  for (const p of prefixes) {
+    for (const tok of doc.requiredParamTokens) {
+      if (tok.startsWith(p)) return true;
+    }
+    if (p.length >= 3) {
+      for (const reqName of doc.requiredParamNames) {
+        const base = reqName.replace(/(?:id|key|num|number)$/i, "");
+        if (base.startsWith(p) || isOrderedAbbrev(p, base)) return true;
+      }
+    }
+  }
+  return false;
 }
 
 function scoreDocBm25(
@@ -234,6 +340,7 @@ function scoreDocBm25(
   queryTerms: Array<{ term: string; weight: number }>,
   idf: Map<string, number>,
   avgDocLen: number,
+  entityPrefixes: string[],
 ): number {
   if (queryTerms.length === 0) return 1;
 
@@ -269,21 +376,76 @@ function scoreDocBm25(
     score *= 1 + 0.12 * (matchedExactQueryRoots - 1);
   }
 
+  // Cue boost when query provides a concrete entity ID matching a required tool parameter
+  if (score > 0 && matchesRequiredIdPrefix(doc, entityPrefixes)) {
+    score *= 1.22;
+  }
+
   return score;
 }
 
+const SERVICE_IDENTIFIER_RE =
+  /\b([a-z0-9]+)-(api|worker|service|svc|gateway|gw|edge|proxy|server|job|cron|queue|db|cache|cluster|node|pod|app)\b/gi;
+
+function addTermWithSynonyms(
+  weighted: Map<string, number>,
+  term: string,
+  baseWeight: number,
+  synWeight: number,
+): void {
+  const prev = weighted.get(term) ?? 0;
+  if (baseWeight > prev) {
+    weighted.set(term, baseWeight);
+  }
+  const syns = SYNONYM_MAP.get(term) ?? [];
+  for (const syn of syns) {
+    const prevSyn = weighted.get(syn) ?? 0;
+    if (synWeight > prevSyn) {
+      weighted.set(syn, synWeight);
+    }
+  }
+}
+
 function expandQueryTerms(rawQuery: string): Array<{ term: string; weight: number }> {
-  const roots = Array.from(new Set(tokenizeText(rawQuery)));
   const weighted = new Map<string, number>();
 
+  // Extract hyphenated microservice/component names without triggering domain synonyms on their prefix
+  const servicePartRoots: string[] = [];
+  const queryWithoutServiceIds = rawQuery.replace(SERVICE_IDENTIFIER_RE, (full) => {
+    servicePartRoots.push(...tokenizeText(full));
+    return " ";
+  });
+
+  const roots = Array.from(new Set(tokenizeText(queryWithoutServiceIds)));
   for (const r of roots) {
-    weighted.set(r, 1.0);
-    const syns = SYNONYM_MAP.get(r) ?? [];
-    for (const syn of syns) {
-      if (!weighted.has(syn)) {
-        weighted.set(syn, 0.65);
+    addTermWithSynonyms(weighted, r, 1.0, 0.65);
+  }
+
+  if (servicePartRoots.length > 0) {
+    for (const sr of servicePartRoots) {
+      if (!weighted.has(sr)) {
+        weighted.set(sr, 0.25);
       }
     }
+    const prevSvc = weighted.get("service") ?? 0;
+    if (0.5 > prevSvc) {
+      weighted.set("service", 0.5);
+    }
+  }
+
+  // Bigram phrase detection
+  if (/\bpull\s+requests?\b/i.test(rawQuery)) {
+    addTermWithSynonyms(weighted, "pr", 1.0, 0.65);
+    if ((weighted.get("pull") ?? 0) < 0.8) weighted.set("pull", 0.8);
+  }
+  if (/\bcode\s+changes?\b/i.test(rawQuery)) {
+    addTermWithSynonyms(weighted, "pr", 0.75, 0.5);
+  }
+  if (/\bpast\s+due\b/i.test(rawQuery)) {
+    addTermWithSynonyms(weighted, stemWord("overdue"), 0.9, 0.6);
+  }
+  if (/\bon[-\s]+call\b/i.test(rawQuery)) {
+    addTermWithSynonyms(weighted, "oncall", 1.0, 0.65);
   }
 
   return Array.from(weighted.entries()).map(([term, weight]) => ({ term, weight }));
@@ -373,10 +535,11 @@ export function rankToolsBm25(
 ): Array<{ tool: UpstreamToolInfo; score: number }> {
   const { docs, idf, avgDocLen } = buildToolIndex(tools);
   const queryTerms = expandQueryTerms(rawQuery);
+  const entityPrefixes = extractEntityIdPrefixes(rawQuery);
   return docs
     .map((doc) => ({
       tool: doc.tool,
-      score: scoreDocBm25(doc, queryTerms, idf, avgDocLen),
+      score: scoreDocBm25(doc, queryTerms, idf, avgDocLen, entityPrefixes),
     }))
     .filter((item) => queryTerms.length === 0 || item.score > 0)
     .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name));

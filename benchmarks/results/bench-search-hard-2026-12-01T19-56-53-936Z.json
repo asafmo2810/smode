@@ -1,0 +1,2986 @@
+{
+  "generatedAt": "2026-12-01T19:56:53.934Z",
+  "suite": "hard",
+  "toolCount": 100,
+  "queryCount": 25,
+  "cases": [
+    {
+      "id": "nm_archived_vs_current_invoices",
+      "set": "near_miss",
+      "query": "pull the closed FY2024 billing statements for customer usr_004 for our annual tax audit",
+      "expectedTools": [
+        "list_archived_invoices"
+      ],
+      "antiTools": [
+        "list_invoices",
+        "get_invoice_pdf"
+      ]
+    },
+    {
+      "id": "nm_postmortems_vs_incidents",
+      "set": "near_miss",
+      "query": "read the root-cause writeups the payments squad published after past outages",
+      "expectedTools": [
+        "list_incident_postmortems"
+      ],
+      "antiTools": [
+        "list_incidents",
+        "get_incident_timeline"
+      ]
+    },
+    {
+      "id": "nm_timeline_vs_incidents",
+      "set": "near_miss",
+      "query": "step-by-step minute-by-minute event log for outage inc_502",
+      "expectedTools": [
+        "get_incident_timeline"
+      ],
+      "antiTools": [
+        "list_incidents",
+        "list_incident_postmortems"
+      ]
+    },
+    {
+      "id": "nm_review_comments_vs_prs",
+      "set": "near_miss",
+      "query": "fetch the inline feedback notes reviewers left on PR #101 in core-api",
+      "expectedTools": [
+        "list_code_review_comments"
+      ],
+      "antiTools": [
+        "list_pull_requests",
+        "list_repo_commits"
+      ]
+    },
+    {
+      "id": "nm_branches_vs_commits",
+      "set": "near_miss",
+      "query": "check which branches in core-api have force-push and merge protection enabled",
+      "expectedTools": [
+        "get_repo_branches"
+      ],
+      "antiTools": [
+        "list_repo_commits",
+        "list_pull_requests"
+      ]
+    },
+    {
+      "id": "nm_billing_credits_vs_invoices",
+      "set": "near_miss",
+      "query": "see how much promo discount or courtesy credit was applied to usr_010's account",
+      "expectedTools": [
+        "list_billing_credits"
+      ],
+      "antiTools": [
+        "list_invoices",
+        "get_billing_subscription"
+      ]
+    },
+    {
+      "id": "nm_login_history_vs_audit_logs",
+      "set": "near_miss",
+      "query": "when did usr_007 last sign in via Okta SSO and start a new browser session",
+      "expectedTools": [
+        "get_user_login_history"
+      ],
+      "antiTools": [
+        "search_user_audit_logs",
+        "get_user"
+      ]
+    },
+    {
+      "id": "nm_permissions_vs_team_memberships",
+      "set": "near_miss",
+      "query": "audit whether usr_012 holds elevated delete privileges or only read-only access",
+      "expectedTools": [
+        "get_user_permissions"
+      ],
+      "antiTools": [
+        "list_team_memberships",
+        "get_user",
+        "list_users"
+      ]
+    },
+    {
+      "id": "idio_oncall_wakes_up",
+      "set": "idiomatic",
+      "query": "who wakes up at 3am if payments catches fire",
+      "expectedTools": [
+        "list_oncall_rotations"
+      ]
+    },
+    {
+      "id": "idio_accounting_receipt",
+      "set": "idiomatic",
+      "query": "grab a downloadable copy of charge inv_1012 so finance can file it",
+      "expectedTools": [
+        "get_invoice_pdf"
+      ]
+    },
+    {
+      "id": "idio_uptime_promise",
+      "set": "idiomatic",
+      "query": "are we burning through our 99.9% uptime promise on payments-api",
+      "expectedTools": [
+        "get_service_slo_report"
+      ]
+    },
+    {
+      "id": "idio_card_on_file",
+      "set": "idiomatic",
+      "query": "see which bank account or card usr_009 uses for autopay",
+      "expectedTools": [
+        "get_billing_payment_methods"
+      ]
+    },
+    {
+      "id": "idio_fix_playbook",
+      "set": "idiomatic",
+      "query": "what's the emergency checklist to stabilize billing-worker when its queue backs up",
+      "expectedTools": [
+        "get_service_runbook"
+      ]
+    },
+    {
+      "id": "idio_snoozed_paging",
+      "set": "idiomatic",
+      "query": "did someone hush the paging noise for cdn-edge during tonight's deploy window",
+      "expectedTools": [
+        "list_alert_silences"
+      ]
+    },
+    {
+      "id": "idio_whodunit_activity",
+      "set": "idiomatic",
+      "query": "trace who changed settings or exported data in the security org this week",
+      "expectedTools": [
+        "search_user_audit_logs"
+      ]
+    },
+    {
+      "id": "mt_overdue_enterprise_accounts",
+      "set": "multi_tool",
+      "query": "find enterprise customers with overdue bills and verify what seat plan they are subscribed to",
+      "expectedTools": [
+        "list_users",
+        "list_invoices",
+        "get_billing_subscription"
+      ]
+    },
+    {
+      "id": "mt_critical_alert_oncall_runbook",
+      "set": "multi_tool",
+      "query": "for any critical infrastructure alarm currently firing, pull the recovery steps and check who is holding the pager for that squad",
+      "expectedTools": [
+        "list_system_alerts",
+        "get_service_runbook",
+        "list_oncall_rotations"
+      ]
+    },
+    {
+      "id": "mt_open_incident_owner_and_timeline",
+      "set": "multi_tool",
+      "query": "look up the open service outages, identify the full contact profile of each assigned owner, and pull their chronological event logs",
+      "expectedTools": [
+        "list_incidents",
+        "get_user",
+        "get_incident_timeline"
+      ]
+    },
+    {
+      "id": "mt_pr_authors_and_review_threads",
+      "set": "multi_tool",
+      "query": "match open pull requests in core-api to the internal employee directory by GitHub handle and fetch any inline reviewer feedback on them",
+      "expectedTools": [
+        "list_pull_requests",
+        "list_users",
+        "list_code_review_comments"
+      ]
+    },
+    {
+      "id": "mt_user_offboarding_check",
+      "set": "multi_tool",
+      "query": "before offboarding usr_007, check their active RBAC roles, recent SSO sign-in timestamps, and any remaining promotional credits on their billing account",
+      "expectedTools": [
+        "get_user_permissions",
+        "get_user_login_history",
+        "list_billing_credits"
+      ]
+    },
+    {
+      "id": "mt_repo_commits_and_slo",
+      "set": "multi_tool",
+      "query": "for the payments-api service and billing repo, compare current monthly availability burn against recent commits pushed to main",
+      "expectedTools": [
+        "get_service_slo_report",
+        "list_repo_commits"
+      ]
+    },
+    {
+      "id": "neg_current_unpaid_not_archived",
+      "set": "negation_and_scope",
+      "query": "show current unpaid charges for usr_002 — not closed 2024 historical archives or promotional discounts",
+      "expectedTools": [
+        "list_invoices"
+      ],
+      "antiTools": [
+        "list_archived_invoices",
+        "list_billing_credits"
+      ]
+    },
+    {
+      "id": "neg_open_prs_not_review_comments",
+      "set": "negation_and_scope",
+      "query": "list open pull requests in core-api, just the PR summaries and authors, not inline code review comment threads or branch protection rules",
+      "expectedTools": [
+        "list_pull_requests"
+      ],
+      "antiTools": [
+        "list_code_review_comments",
+        "get_repo_branches",
+        "list_repo_commits"
+      ]
+    },
+    {
+      "id": "neg_firing_alerts_not_silences",
+      "set": "negation_and_scope",
+      "query": "which production alerts are actively firing right now, excluding snoozed maintenance windows and historical outage postmortems",
+      "expectedTools": [
+        "list_system_alerts"
+      ],
+      "antiTools": [
+        "list_alert_silences",
+        "list_incident_postmortems"
+      ]
+    },
+    {
+      "id": "neg_squad_roster_not_audit_logs",
+      "set": "negation_and_scope",
+      "query": "give me the engineering squad headcount and roster links for infra, rather than individual user profiles, activity audit logs, or RBAC permissions",
+      "expectedTools": [
+        "list_team_memberships"
+      ],
+      "antiTools": [
+        "list_users",
+        "search_user_audit_logs",
+        "get_user_permissions"
+      ]
+    }
+  ],
+  "results": [
+    {
+      "mode": "bm25",
+      "supported": true,
+      "loadTimeMs": 0,
+      "rssDeltaMb": 0,
+      "avgQueryMs": 1.1862058000000002,
+      "p95QueryMs": 1.0591909999999984,
+      "mrr": 0.7566666666666666,
+      "recallAt1Pct": 64,
+      "recallAt3Pct": 88,
+      "recallAt5Pct": 92,
+      "allExpectedAt5Pct": 84,
+      "confusionAt1Pct": 33.333333333333336,
+      "categoryBreakdown": [
+        {
+          "category": "near_miss",
+          "count": 8,
+          "recallAt1Pct": 62.5,
+          "recallAt3Pct": 87.5,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 100,
+          "mrr": 0.7604166666666666,
+          "confusionAt1Pct": 12.5
+        },
+        {
+          "category": "idiomatic",
+          "count": 7,
+          "recallAt1Pct": 57.142857142857146,
+          "recallAt3Pct": 85.71428571428571,
+          "recallAt5Pct": 85.71428571428571,
+          "allExpectedAt5Pct": 85.71428571428571,
+          "mrr": 0.7142857142857143,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "multi_tool",
+          "count": 6,
+          "recallAt1Pct": 100,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 66.66666666666667,
+          "mrr": 1,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "negation_and_scope",
+          "count": 4,
+          "recallAt1Pct": 25,
+          "recallAt3Pct": 75,
+          "recallAt5Pct": 75,
+          "allExpectedAt5Pct": 75,
+          "mrr": 0.4583333333333333,
+          "confusionAt1Pct": 75
+        }
+      ],
+      "caseResults": [
+        {
+          "id": "nm_archived_vs_current_invoices",
+          "set": "near_miss",
+          "query": "pull the closed FY2024 billing statements for customer usr_004 for our annual tax audit",
+          "expectedTools": [
+            "list_archived_invoices"
+          ],
+          "antiTools": [
+            "list_invoices",
+            "get_invoice_pdf"
+          ],
+          "top5Tools": [
+            "list_invoices",
+            "list_billing_credits",
+            "list_archived_invoices",
+            "search_user_audit_logs",
+            "list_pull_requests"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": true,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 14.780778999999995
+        },
+        {
+          "id": "nm_postmortems_vs_incidents",
+          "set": "near_miss",
+          "query": "read the root-cause writeups the payments squad published after past outages",
+          "expectedTools": [
+            "list_incident_postmortems"
+          ],
+          "antiTools": [
+            "list_incidents",
+            "get_incident_timeline"
+          ],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_incident_postmortems",
+            "list_team_memberships",
+            "list_oncall_rotations",
+            "get_incident_timeline"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 0.9115199999999959
+        },
+        {
+          "id": "nm_timeline_vs_incidents",
+          "set": "near_miss",
+          "query": "step-by-step minute-by-minute event log for outage inc_502",
+          "expectedTools": [
+            "get_incident_timeline"
+          ],
+          "antiTools": [
+            "list_incidents",
+            "list_incident_postmortems"
+          ],
+          "top5Tools": [
+            "search_user_audit_logs",
+            "list_incidents",
+            "list_incident_postmortems",
+            "get_incident_timeline",
+            "get_service_runbook"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.25,
+          "latencyMs": 0.5172620000000165
+        },
+        {
+          "id": "nm_review_comments_vs_prs",
+          "set": "near_miss",
+          "query": "fetch the inline feedback notes reviewers left on PR #101 in core-api",
+          "expectedTools": [
+            "list_code_review_comments"
+          ],
+          "antiTools": [
+            "list_pull_requests",
+            "list_repo_commits"
+          ],
+          "top5Tools": [
+            "list_code_review_comments",
+            "list_repo_commits",
+            "list_pull_requests",
+            "get_repo_branches",
+            "get_service_slo_report"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.6797540000000026
+        },
+        {
+          "id": "nm_branches_vs_commits",
+          "set": "near_miss",
+          "query": "check which branches in core-api have force-push and merge protection enabled",
+          "expectedTools": [
+            "get_repo_branches"
+          ],
+          "antiTools": [
+            "list_repo_commits",
+            "list_pull_requests"
+          ],
+          "top5Tools": [
+            "get_repo_branches",
+            "list_repo_commits",
+            "list_pull_requests",
+            "list_code_review_comments",
+            "get_service_slo_report"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.504476000000011
+        },
+        {
+          "id": "nm_billing_credits_vs_invoices",
+          "set": "near_miss",
+          "query": "see how much promo discount or courtesy credit was applied to usr_010's account",
+          "expectedTools": [
+            "list_billing_credits"
+          ],
+          "antiTools": [
+            "list_invoices",
+            "get_billing_subscription"
+          ],
+          "top5Tools": [
+            "list_billing_credits",
+            "get_user_permissions",
+            "get_billing_payment_methods",
+            "list_pull_requests",
+            "list_invoices"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.9450659999999971
+        },
+        {
+          "id": "nm_login_history_vs_audit_logs",
+          "set": "near_miss",
+          "query": "when did usr_007 last sign in via Okta SSO and start a new browser session",
+          "expectedTools": [
+            "get_user_login_history"
+          ],
+          "antiTools": [
+            "search_user_audit_logs",
+            "get_user"
+          ],
+          "top5Tools": [
+            "get_user_login_history",
+            "get_invoice_pdf"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.8943840000000023
+        },
+        {
+          "id": "nm_permissions_vs_team_memberships",
+          "set": "near_miss",
+          "query": "audit whether usr_012 holds elevated delete privileges or only read-only access",
+          "expectedTools": [
+            "get_user_permissions"
+          ],
+          "antiTools": [
+            "list_team_memberships",
+            "get_user",
+            "list_users"
+          ],
+          "top5Tools": [
+            "get_user_permissions",
+            "search_user_audit_logs",
+            "audit_delete_buckets_36",
+            "list_incidents",
+            "storage_delete_events_34"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.746532000000002
+        },
+        {
+          "id": "idio_oncall_wakes_up",
+          "set": "idiomatic",
+          "query": "who wakes up at 3am if payments catches fire",
+          "expectedTools": [
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": false,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0,
+          "latencyMs": 0.3864400000000501
+        },
+        {
+          "id": "idio_accounting_receipt",
+          "set": "idiomatic",
+          "query": "grab a downloadable copy of charge inv_1012 so finance can file it",
+          "expectedTools": [
+            "get_invoice_pdf"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "get_invoice_pdf",
+            "list_invoices",
+            "list_archived_invoices",
+            "list_billing_credits"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 0.44930699999997614
+        },
+        {
+          "id": "idio_uptime_promise",
+          "set": "idiomatic",
+          "query": "are we burning through our 99.9% uptime promise on payments-api",
+          "expectedTools": [
+            "get_service_slo_report"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "get_service_runbook",
+            "list_alert_silences",
+            "list_system_alerts",
+            "get_billing_payment_methods"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.22633299999995415
+        },
+        {
+          "id": "idio_card_on_file",
+          "set": "idiomatic",
+          "query": "see which bank account or card usr_009 uses for autopay",
+          "expectedTools": [
+            "get_billing_payment_methods"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "get_user_permissions",
+            "list_billing_credits",
+            "list_pull_requests",
+            "list_invoices"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.3939060000000154
+        },
+        {
+          "id": "idio_fix_playbook",
+          "set": "idiomatic",
+          "query": "what's the emergency checklist to stabilize billing-worker when its queue backs up",
+          "expectedTools": [
+            "get_service_runbook"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_runbook",
+            "get_service_slo_report",
+            "list_alert_silences",
+            "list_system_alerts",
+            "list_billing_credits"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.40438199999999824
+        },
+        {
+          "id": "idio_snoozed_paging",
+          "set": "idiomatic",
+          "query": "did someone hush the paging noise for cdn-edge during tonight's deploy window",
+          "expectedTools": [
+            "list_alert_silences"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_alert_silences",
+            "get_service_slo_report",
+            "get_service_runbook",
+            "list_system_alerts"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.31610299999999825
+        },
+        {
+          "id": "idio_whodunit_activity",
+          "set": "idiomatic",
+          "query": "trace who changed settings or exported data in the security org this week",
+          "expectedTools": [
+            "search_user_audit_logs"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_incidents",
+            "search_user_audit_logs",
+            "audit_export_buckets_52",
+            "storage_export_events_50",
+            "analytics_export_tokens_51"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 0.34641899999996895
+        },
+        {
+          "id": "mt_overdue_enterprise_accounts",
+          "set": "multi_tool",
+          "query": "find enterprise customers with overdue bills and verify what seat plan they are subscribed to",
+          "expectedTools": [
+            "list_users",
+            "list_invoices",
+            "get_billing_subscription"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_subscription",
+            "list_invoices",
+            "list_billing_credits",
+            "list_archived_invoices",
+            "list_pull_requests"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.6447779999999739
+        },
+        {
+          "id": "mt_critical_alert_oncall_runbook",
+          "set": "multi_tool",
+          "query": "for any critical infrastructure alarm currently firing, pull the recovery steps and check who is holding the pager for that squad",
+          "expectedTools": [
+            "list_system_alerts",
+            "get_service_runbook",
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_system_alerts",
+            "list_oncall_rotations",
+            "list_team_memberships",
+            "list_alert_silences",
+            "get_service_runbook"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.528156000000024
+        },
+        {
+          "id": "mt_open_incident_owner_and_timeline",
+          "set": "multi_tool",
+          "query": "look up the open service outages, identify the full contact profile of each assigned owner, and pull their chronological event logs",
+          "expectedTools": [
+            "list_incidents",
+            "get_user",
+            "get_incident_timeline"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_incidents",
+            "search_user_audit_logs",
+            "get_incident_timeline",
+            "list_pull_requests",
+            "list_users"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.7326809999999568
+        },
+        {
+          "id": "mt_pr_authors_and_review_threads",
+          "set": "multi_tool",
+          "query": "match open pull requests in core-api to the internal employee directory by GitHub handle and fetch any inline reviewer feedback on them",
+          "expectedTools": [
+            "list_pull_requests",
+            "list_users",
+            "list_code_review_comments"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_pull_requests",
+            "list_code_review_comments",
+            "list_repo_commits",
+            "list_users",
+            "get_repo_branches"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 1.0591909999999984
+        },
+        {
+          "id": "mt_user_offboarding_check",
+          "set": "multi_tool",
+          "query": "before offboarding usr_007, check their active RBAC roles, recent SSO sign-in timestamps, and any remaining promotional credits on their billing account",
+          "expectedTools": [
+            "get_user_permissions",
+            "get_user_login_history",
+            "list_billing_credits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_user_permissions",
+            "list_billing_credits",
+            "get_user_login_history",
+            "get_billing_payment_methods",
+            "get_billing_subscription"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.9285690000000386
+        },
+        {
+          "id": "mt_repo_commits_and_slo",
+          "set": "multi_tool",
+          "query": "for the payments-api service and billing repo, compare current monthly availability burn against recent commits pushed to main",
+          "expectedTools": [
+            "get_service_slo_report",
+            "list_repo_commits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "list_repo_commits",
+            "list_pull_requests",
+            "get_repo_branches",
+            "list_code_review_comments"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.5165759999999864
+        },
+        {
+          "id": "neg_current_unpaid_not_archived",
+          "set": "negation_and_scope",
+          "query": "show current unpaid charges for usr_002 — not closed 2024 historical archives or promotional discounts",
+          "expectedTools": [
+            "list_invoices"
+          ],
+          "antiTools": [
+            "list_archived_invoices",
+            "list_billing_credits"
+          ],
+          "top5Tools": [
+            "list_archived_invoices",
+            "list_billing_credits",
+            "list_incident_postmortems",
+            "list_oncall_rotations",
+            "list_pull_requests"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": false,
+          "allExpectedAt5": false,
+          "antiToolAt1": true,
+          "reciprocalRank": 0,
+          "latencyMs": 0.8282429999999863
+        },
+        {
+          "id": "neg_open_prs_not_review_comments",
+          "set": "negation_and_scope",
+          "query": "list open pull requests in core-api, just the PR summaries and authors, not inline code review comment threads or branch protection rules",
+          "expectedTools": [
+            "list_pull_requests"
+          ],
+          "antiTools": [
+            "list_code_review_comments",
+            "get_repo_branches",
+            "list_repo_commits"
+          ],
+          "top5Tools": [
+            "list_code_review_comments",
+            "list_pull_requests",
+            "get_repo_branches",
+            "list_repo_commits",
+            "list_incidents"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": true,
+          "reciprocalRank": 0.5,
+          "latencyMs": 0.7341890000000149
+        },
+        {
+          "id": "neg_firing_alerts_not_silences",
+          "set": "negation_and_scope",
+          "query": "which production alerts are actively firing right now, excluding snoozed maintenance windows and historical outage postmortems",
+          "expectedTools": [
+            "list_system_alerts"
+          ],
+          "antiTools": [
+            "list_alert_silences",
+            "list_incident_postmortems"
+          ],
+          "top5Tools": [
+            "list_alert_silences",
+            "list_incident_postmortems",
+            "list_system_alerts",
+            "list_archived_invoices",
+            "get_incident_timeline"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": true,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 0.4581180000000131
+        },
+        {
+          "id": "neg_squad_roster_not_audit_logs",
+          "set": "negation_and_scope",
+          "query": "give me the engineering squad headcount and roster links for infra, rather than individual user profiles, activity audit logs, or RBAC permissions",
+          "expectedTools": [
+            "list_team_memberships"
+          ],
+          "antiTools": [
+            "list_users",
+            "search_user_audit_logs",
+            "get_user_permissions"
+          ],
+          "top5Tools": [
+            "list_team_memberships",
+            "search_user_audit_logs",
+            "get_user_permissions",
+            "list_users",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.721981000000028
+        }
+      ]
+    },
+    {
+      "mode": "bm25-fallback",
+      "supported": true,
+      "loadTimeMs": 0,
+      "rssDeltaMb": 0,
+      "avgQueryMs": 2.4452548000000025,
+      "p95QueryMs": 10.466983999999684,
+      "mrr": 0.8366666666666666,
+      "recallAt1Pct": 76,
+      "recallAt3Pct": 92,
+      "recallAt5Pct": 96,
+      "allExpectedAt5Pct": 88,
+      "confusionAt1Pct": 25,
+      "categoryBreakdown": [
+        {
+          "category": "near_miss",
+          "count": 8,
+          "recallAt1Pct": 62.5,
+          "recallAt3Pct": 87.5,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 100,
+          "mrr": 0.7604166666666666,
+          "confusionAt1Pct": 25
+        },
+        {
+          "category": "idiomatic",
+          "count": 7,
+          "recallAt1Pct": 71.42857142857143,
+          "recallAt3Pct": 85.71428571428571,
+          "recallAt5Pct": 85.71428571428571,
+          "allExpectedAt5Pct": 85.71428571428571,
+          "mrr": 0.7619047619047619,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "multi_tool",
+          "count": 6,
+          "recallAt1Pct": 100,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 66.66666666666667,
+          "mrr": 1,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "negation_and_scope",
+          "count": 4,
+          "recallAt1Pct": 75,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 100,
+          "mrr": 0.875,
+          "confusionAt1Pct": 25
+        }
+      ],
+      "caseResults": [
+        {
+          "id": "nm_archived_vs_current_invoices",
+          "set": "near_miss",
+          "query": "pull the closed FY2024 billing statements for customer usr_004 for our annual tax audit",
+          "expectedTools": [
+            "list_archived_invoices"
+          ],
+          "antiTools": [
+            "list_invoices",
+            "get_invoice_pdf"
+          ],
+          "top5Tools": [
+            "list_invoices",
+            "list_billing_credits",
+            "list_archived_invoices",
+            "search_user_audit_logs",
+            "list_pull_requests"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": true,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 1.1768980000001648
+        },
+        {
+          "id": "nm_postmortems_vs_incidents",
+          "set": "near_miss",
+          "query": "read the root-cause writeups the payments squad published after past outages",
+          "expectedTools": [
+            "list_incident_postmortems"
+          ],
+          "antiTools": [
+            "list_incidents",
+            "get_incident_timeline"
+          ],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_incident_postmortems",
+            "list_team_memberships",
+            "list_oncall_rotations",
+            "get_incident_timeline"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 0.5122759999999289
+        },
+        {
+          "id": "nm_timeline_vs_incidents",
+          "set": "near_miss",
+          "query": "step-by-step minute-by-minute event log for outage inc_502",
+          "expectedTools": [
+            "get_incident_timeline"
+          ],
+          "antiTools": [
+            "list_incidents",
+            "list_incident_postmortems"
+          ],
+          "top5Tools": [
+            "list_incidents",
+            "search_user_audit_logs",
+            "list_incident_postmortems",
+            "get_incident_timeline",
+            "storage_get_events_74"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": true,
+          "reciprocalRank": 0.25,
+          "latencyMs": 8.258861000000252
+        },
+        {
+          "id": "nm_review_comments_vs_prs",
+          "set": "near_miss",
+          "query": "fetch the inline feedback notes reviewers left on PR #101 in core-api",
+          "expectedTools": [
+            "list_code_review_comments"
+          ],
+          "antiTools": [
+            "list_pull_requests",
+            "list_repo_commits"
+          ],
+          "top5Tools": [
+            "list_code_review_comments",
+            "list_repo_commits",
+            "list_pull_requests",
+            "get_repo_branches",
+            "get_service_slo_report"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.3977070000000822
+        },
+        {
+          "id": "nm_branches_vs_commits",
+          "set": "near_miss",
+          "query": "check which branches in core-api have force-push and merge protection enabled",
+          "expectedTools": [
+            "get_repo_branches"
+          ],
+          "antiTools": [
+            "list_repo_commits",
+            "list_pull_requests"
+          ],
+          "top5Tools": [
+            "get_repo_branches",
+            "list_repo_commits",
+            "list_pull_requests",
+            "list_code_review_comments",
+            "get_service_slo_report"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.33751200000006065
+        },
+        {
+          "id": "nm_billing_credits_vs_invoices",
+          "set": "near_miss",
+          "query": "see how much promo discount or courtesy credit was applied to usr_010's account",
+          "expectedTools": [
+            "list_billing_credits"
+          ],
+          "antiTools": [
+            "list_invoices",
+            "get_billing_subscription"
+          ],
+          "top5Tools": [
+            "list_billing_credits",
+            "get_user_permissions",
+            "get_billing_payment_methods",
+            "list_pull_requests",
+            "list_invoices"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.3929800000000796
+        },
+        {
+          "id": "nm_login_history_vs_audit_logs",
+          "set": "near_miss",
+          "query": "when did usr_007 last sign in via Okta SSO and start a new browser session",
+          "expectedTools": [
+            "get_user_login_history"
+          ],
+          "antiTools": [
+            "search_user_audit_logs",
+            "get_user"
+          ],
+          "top5Tools": [
+            "get_user_login_history",
+            "get_invoice_pdf"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.26209099999960017
+        },
+        {
+          "id": "nm_permissions_vs_team_memberships",
+          "set": "near_miss",
+          "query": "audit whether usr_012 holds elevated delete privileges or only read-only access",
+          "expectedTools": [
+            "get_user_permissions"
+          ],
+          "antiTools": [
+            "list_team_memberships",
+            "get_user",
+            "list_users"
+          ],
+          "top5Tools": [
+            "get_user_permissions",
+            "search_user_audit_logs",
+            "audit_delete_buckets_36",
+            "list_incidents",
+            "storage_delete_events_34"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.3965899999998328
+        },
+        {
+          "id": "idio_oncall_wakes_up",
+          "set": "idiomatic",
+          "query": "who wakes up at 3am if payments catches fire",
+          "expectedTools": [
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": false,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0,
+          "latencyMs": 0.22184000000015658
+        },
+        {
+          "id": "idio_accounting_receipt",
+          "set": "idiomatic",
+          "query": "grab a downloadable copy of charge inv_1012 so finance can file it",
+          "expectedTools": [
+            "get_invoice_pdf"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_archived_invoices",
+            "get_invoice_pdf",
+            "list_invoices",
+            "list_billing_credits"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 8.178428000000167
+        },
+        {
+          "id": "idio_uptime_promise",
+          "set": "idiomatic",
+          "query": "are we burning through our 99.9% uptime promise on payments-api",
+          "expectedTools": [
+            "get_service_slo_report"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "get_service_runbook",
+            "list_alert_silences",
+            "list_system_alerts",
+            "get_billing_payment_methods"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.28349100000014005
+        },
+        {
+          "id": "idio_card_on_file",
+          "set": "idiomatic",
+          "query": "see which bank account or card usr_009 uses for autopay",
+          "expectedTools": [
+            "get_billing_payment_methods"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "get_user_permissions",
+            "list_billing_credits",
+            "list_pull_requests",
+            "list_invoices"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.34161600000015824
+        },
+        {
+          "id": "idio_fix_playbook",
+          "set": "idiomatic",
+          "query": "what's the emergency checklist to stabilize billing-worker when its queue backs up",
+          "expectedTools": [
+            "get_service_runbook"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_runbook",
+            "get_service_slo_report",
+            "list_alert_silences",
+            "list_system_alerts",
+            "list_billing_credits"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.3348590000000513
+        },
+        {
+          "id": "idio_snoozed_paging",
+          "set": "idiomatic",
+          "query": "did someone hush the paging noise for cdn-edge during tonight's deploy window",
+          "expectedTools": [
+            "list_alert_silences"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_alert_silences",
+            "list_system_alerts",
+            "get_service_runbook",
+            "kubernetes_delete_pods_37",
+            "kubernetes_update_pods_29"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 10.466983999999684
+        },
+        {
+          "id": "idio_whodunit_activity",
+          "set": "idiomatic",
+          "query": "trace who changed settings or exported data in the security org this week",
+          "expectedTools": [
+            "search_user_audit_logs"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "search_user_audit_logs",
+            "list_incidents",
+            "audit_export_buckets_52",
+            "secrets_export_dashboards_55",
+            "storage_export_events_50"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 11.49381799999992
+        },
+        {
+          "id": "mt_overdue_enterprise_accounts",
+          "set": "multi_tool",
+          "query": "find enterprise customers with overdue bills and verify what seat plan they are subscribed to",
+          "expectedTools": [
+            "list_users",
+            "list_invoices",
+            "get_billing_subscription"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_subscription",
+            "list_invoices",
+            "list_billing_credits",
+            "list_archived_invoices",
+            "list_pull_requests"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.8045320000001084
+        },
+        {
+          "id": "mt_critical_alert_oncall_runbook",
+          "set": "multi_tool",
+          "query": "for any critical infrastructure alarm currently firing, pull the recovery steps and check who is holding the pager for that squad",
+          "expectedTools": [
+            "list_system_alerts",
+            "get_service_runbook",
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_system_alerts",
+            "list_oncall_rotations",
+            "list_team_memberships",
+            "list_alert_silences",
+            "get_service_runbook"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.7320220000001427
+        },
+        {
+          "id": "mt_open_incident_owner_and_timeline",
+          "set": "multi_tool",
+          "query": "look up the open service outages, identify the full contact profile of each assigned owner, and pull their chronological event logs",
+          "expectedTools": [
+            "list_incidents",
+            "get_user",
+            "get_incident_timeline"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_incidents",
+            "search_user_audit_logs",
+            "get_incident_timeline",
+            "list_pull_requests",
+            "list_users"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.8377199999999903
+        },
+        {
+          "id": "mt_pr_authors_and_review_threads",
+          "set": "multi_tool",
+          "query": "match open pull requests in core-api to the internal employee directory by GitHub handle and fetch any inline reviewer feedback on them",
+          "expectedTools": [
+            "list_pull_requests",
+            "list_users",
+            "list_code_review_comments"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_pull_requests",
+            "list_code_review_comments",
+            "list_repo_commits",
+            "list_users",
+            "get_repo_branches"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 1.398333999999977
+        },
+        {
+          "id": "mt_user_offboarding_check",
+          "set": "multi_tool",
+          "query": "before offboarding usr_007, check their active RBAC roles, recent SSO sign-in timestamps, and any remaining promotional credits on their billing account",
+          "expectedTools": [
+            "get_user_permissions",
+            "get_user_login_history",
+            "list_billing_credits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_user_permissions",
+            "list_billing_credits",
+            "get_user_login_history",
+            "get_billing_payment_methods",
+            "get_billing_subscription"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 1.1539620000003197
+        },
+        {
+          "id": "mt_repo_commits_and_slo",
+          "set": "multi_tool",
+          "query": "for the payments-api service and billing repo, compare current monthly availability burn against recent commits pushed to main",
+          "expectedTools": [
+            "get_service_slo_report",
+            "list_repo_commits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "list_repo_commits",
+            "list_pull_requests",
+            "get_repo_branches",
+            "list_code_review_comments"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.721737999999732
+        },
+        {
+          "id": "neg_current_unpaid_not_archived",
+          "set": "negation_and_scope",
+          "query": "show current unpaid charges for usr_002 — not closed 2024 historical archives or promotional discounts",
+          "expectedTools": [
+            "list_invoices"
+          ],
+          "antiTools": [
+            "list_archived_invoices",
+            "list_billing_credits"
+          ],
+          "top5Tools": [
+            "list_archived_invoices",
+            "list_invoices",
+            "list_oncall_rotations",
+            "list_billing_credits",
+            "list_incidents"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": true,
+          "reciprocalRank": 0.5,
+          "latencyMs": 9.878313000000162
+        },
+        {
+          "id": "neg_open_prs_not_review_comments",
+          "set": "negation_and_scope",
+          "query": "list open pull requests in core-api, just the PR summaries and authors, not inline code review comment threads or branch protection rules",
+          "expectedTools": [
+            "list_pull_requests"
+          ],
+          "antiTools": [
+            "list_code_review_comments",
+            "get_repo_branches",
+            "list_repo_commits"
+          ],
+          "top5Tools": [
+            "list_pull_requests",
+            "list_repo_commits",
+            "list_code_review_comments",
+            "get_repo_branches",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 1.5247789999998531
+        },
+        {
+          "id": "neg_firing_alerts_not_silences",
+          "set": "negation_and_scope",
+          "query": "which production alerts are actively firing right now, excluding snoozed maintenance windows and historical outage postmortems",
+          "expectedTools": [
+            "list_system_alerts"
+          ],
+          "antiTools": [
+            "list_alert_silences",
+            "list_incident_postmortems"
+          ],
+          "top5Tools": [
+            "list_system_alerts",
+            "list_alert_silences"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.5328319999998712
+        },
+        {
+          "id": "neg_squad_roster_not_audit_logs",
+          "set": "negation_and_scope",
+          "query": "give me the engineering squad headcount and roster links for infra, rather than individual user profiles, activity audit logs, or RBAC permissions",
+          "expectedTools": [
+            "list_team_memberships"
+          ],
+          "antiTools": [
+            "list_users",
+            "search_user_audit_logs",
+            "get_user_permissions"
+          ],
+          "top5Tools": [
+            "list_team_memberships",
+            "list_oncall_rotations",
+            "list_users",
+            "list_incident_postmortems",
+            "search_user_audit_logs"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.491186999999627
+        }
+      ]
+    },
+    {
+      "mode": "embedding",
+      "supported": true,
+      "loadTimeMs": 249.431372,
+      "rssDeltaMb": 188.17578125,
+      "avgQueryMs": 10.573286119999976,
+      "p95QueryMs": 13.06543099999999,
+      "mrr": 0.7846666666666665,
+      "recallAt1Pct": 68,
+      "recallAt3Pct": 88,
+      "recallAt5Pct": 96,
+      "allExpectedAt5Pct": 84,
+      "confusionAt1Pct": 33.333333333333336,
+      "categoryBreakdown": [
+        {
+          "category": "near_miss",
+          "count": 8,
+          "recallAt1Pct": 62.5,
+          "recallAt3Pct": 87.5,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 100,
+          "mrr": 0.78125,
+          "confusionAt1Pct": 12.5
+        },
+        {
+          "category": "idiomatic",
+          "count": 7,
+          "recallAt1Pct": 71.42857142857143,
+          "recallAt3Pct": 85.71428571428571,
+          "recallAt5Pct": 85.71428571428571,
+          "allExpectedAt5Pct": 85.71428571428571,
+          "mrr": 0.7619047619047619,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "multi_tool",
+          "count": 6,
+          "recallAt1Pct": 100,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 50,
+          "mrr": 1,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "negation_and_scope",
+          "count": 4,
+          "recallAt1Pct": 25,
+          "recallAt3Pct": 75,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 100,
+          "mrr": 0.5083333333333333,
+          "confusionAt1Pct": 75
+        }
+      ],
+      "caseResults": [
+        {
+          "id": "nm_archived_vs_current_invoices",
+          "set": "near_miss",
+          "query": "pull the closed FY2024 billing statements for customer usr_004 for our annual tax audit",
+          "expectedTools": [
+            "list_archived_invoices"
+          ],
+          "antiTools": [
+            "list_invoices",
+            "get_invoice_pdf"
+          ],
+          "top5Tools": [
+            "list_billing_credits",
+            "list_archived_invoices",
+            "list_invoices",
+            "search_user_audit_logs",
+            "get_billing_payment_methods"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 11.647654999999759
+        },
+        {
+          "id": "nm_postmortems_vs_incidents",
+          "set": "near_miss",
+          "query": "read the root-cause writeups the payments squad published after past outages",
+          "expectedTools": [
+            "list_incident_postmortems"
+          ],
+          "antiTools": [
+            "list_incidents",
+            "get_incident_timeline"
+          ],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_incident_postmortems",
+            "list_team_memberships",
+            "list_incidents",
+            "list_oncall_rotations"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 8.988247999999658
+        },
+        {
+          "id": "nm_timeline_vs_incidents",
+          "set": "near_miss",
+          "query": "step-by-step minute-by-minute event log for outage inc_502",
+          "expectedTools": [
+            "get_incident_timeline"
+          ],
+          "antiTools": [
+            "list_incidents",
+            "list_incident_postmortems"
+          ],
+          "top5Tools": [
+            "list_incidents",
+            "search_user_audit_logs",
+            "list_incident_postmortems",
+            "get_incident_timeline",
+            "storage_get_events_74"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": true,
+          "reciprocalRank": 0.25,
+          "latencyMs": 10.295702999999776
+        },
+        {
+          "id": "nm_review_comments_vs_prs",
+          "set": "near_miss",
+          "query": "fetch the inline feedback notes reviewers left on PR #101 in core-api",
+          "expectedTools": [
+            "list_code_review_comments"
+          ],
+          "antiTools": [
+            "list_pull_requests",
+            "list_repo_commits"
+          ],
+          "top5Tools": [
+            "list_code_review_comments",
+            "list_pull_requests",
+            "list_repo_commits",
+            "get_repo_branches",
+            "get_user_permissions"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 9.335434000000532
+        },
+        {
+          "id": "nm_branches_vs_commits",
+          "set": "near_miss",
+          "query": "check which branches in core-api have force-push and merge protection enabled",
+          "expectedTools": [
+            "get_repo_branches"
+          ],
+          "antiTools": [
+            "list_repo_commits",
+            "list_pull_requests"
+          ],
+          "top5Tools": [
+            "get_repo_branches",
+            "list_repo_commits",
+            "list_pull_requests",
+            "flags_get_pipelines_16",
+            "flags_sync_pipelines_48"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 9.55285399999957
+        },
+        {
+          "id": "nm_billing_credits_vs_invoices",
+          "set": "near_miss",
+          "query": "see how much promo discount or courtesy credit was applied to usr_010's account",
+          "expectedTools": [
+            "list_billing_credits"
+          ],
+          "antiTools": [
+            "list_invoices",
+            "get_billing_subscription"
+          ],
+          "top5Tools": [
+            "list_billing_credits",
+            "get_billing_payment_methods",
+            "get_billing_subscription",
+            "list_invoices",
+            "list_code_review_comments"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 11.129835999999159
+        },
+        {
+          "id": "nm_login_history_vs_audit_logs",
+          "set": "near_miss",
+          "query": "when did usr_007 last sign in via Okta SSO and start a new browser session",
+          "expectedTools": [
+            "get_user_login_history"
+          ],
+          "antiTools": [
+            "search_user_audit_logs",
+            "get_user"
+          ],
+          "top5Tools": [
+            "get_user_login_history",
+            "secrets_update_dashboards_31",
+            "secrets_validate_dashboards_63",
+            "secrets_sync_dashboards_47",
+            "secrets_list_dashboards_71"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 11.511163000000124
+        },
+        {
+          "id": "nm_permissions_vs_team_memberships",
+          "set": "near_miss",
+          "query": "audit whether usr_012 holds elevated delete privileges or only read-only access",
+          "expectedTools": [
+            "get_user_permissions"
+          ],
+          "antiTools": [
+            "list_team_memberships",
+            "get_user",
+            "list_users"
+          ],
+          "top5Tools": [
+            "get_user_permissions",
+            "audit_delete_buckets_36",
+            "search_user_audit_logs",
+            "storage_delete_events_34",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 8.700823000000128
+        },
+        {
+          "id": "idio_oncall_wakes_up",
+          "set": "idiomatic",
+          "query": "who wakes up at 3am if payments catches fire",
+          "expectedTools": [
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_alert_silences",
+            "get_billing_subscription",
+            "get_service_slo_report",
+            "list_system_alerts"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": false,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0,
+          "latencyMs": 8.360230000000229
+        },
+        {
+          "id": "idio_accounting_receipt",
+          "set": "idiomatic",
+          "query": "grab a downloadable copy of charge inv_1012 so finance can file it",
+          "expectedTools": [
+            "get_invoice_pdf"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_archived_invoices",
+            "get_invoice_pdf",
+            "list_invoices",
+            "list_billing_credits"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 8.001072999999451
+        },
+        {
+          "id": "idio_uptime_promise",
+          "set": "idiomatic",
+          "query": "are we burning through our 99.9% uptime promise on payments-api",
+          "expectedTools": [
+            "get_service_slo_report"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "get_billing_payment_methods",
+            "get_service_runbook",
+            "list_billing_credits",
+            "get_billing_subscription"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 8.849175999999716
+        },
+        {
+          "id": "idio_card_on_file",
+          "set": "idiomatic",
+          "query": "see which bank account or card usr_009 uses for autopay",
+          "expectedTools": [
+            "get_billing_payment_methods"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_billing_credits",
+            "list_invoices",
+            "get_billing_subscription",
+            "get_user_permissions"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 9.71286500000042
+        },
+        {
+          "id": "idio_fix_playbook",
+          "set": "idiomatic",
+          "query": "what's the emergency checklist to stabilize billing-worker when its queue backs up",
+          "expectedTools": [
+            "get_service_runbook"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_runbook",
+            "list_system_alerts",
+            "list_alert_silences",
+            "list_incident_postmortems",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 11.13499800000045
+        },
+        {
+          "id": "idio_snoozed_paging",
+          "set": "idiomatic",
+          "query": "did someone hush the paging noise for cdn-edge during tonight's deploy window",
+          "expectedTools": [
+            "list_alert_silences"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_alert_silences",
+            "list_system_alerts",
+            "get_service_runbook",
+            "kubernetes_delete_pods_37",
+            "kubernetes_update_pods_29"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 10.691286000000218
+        },
+        {
+          "id": "idio_whodunit_activity",
+          "set": "idiomatic",
+          "query": "trace who changed settings or exported data in the security org this week",
+          "expectedTools": [
+            "search_user_audit_logs"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "search_user_audit_logs",
+            "list_incidents",
+            "audit_export_buckets_52",
+            "secrets_export_dashboards_55",
+            "storage_export_events_50"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 7.44206800000029
+        },
+        {
+          "id": "mt_overdue_enterprise_accounts",
+          "set": "multi_tool",
+          "query": "find enterprise customers with overdue bills and verify what seat plan they are subscribed to",
+          "expectedTools": [
+            "list_users",
+            "list_invoices",
+            "get_billing_subscription"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_subscription",
+            "list_billing_credits",
+            "list_invoices",
+            "list_archived_invoices",
+            "get_billing_payment_methods"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 11.187377000000197
+        },
+        {
+          "id": "mt_critical_alert_oncall_runbook",
+          "set": "multi_tool",
+          "query": "for any critical infrastructure alarm currently firing, pull the recovery steps and check who is holding the pager for that squad",
+          "expectedTools": [
+            "list_system_alerts",
+            "get_service_runbook",
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_system_alerts",
+            "list_oncall_rotations",
+            "list_team_memberships",
+            "list_incident_postmortems",
+            "list_alert_silences"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 11.280950999999732
+        },
+        {
+          "id": "mt_open_incident_owner_and_timeline",
+          "set": "multi_tool",
+          "query": "look up the open service outages, identify the full contact profile of each assigned owner, and pull their chronological event logs",
+          "expectedTools": [
+            "list_incidents",
+            "get_user",
+            "get_incident_timeline"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_incidents",
+            "search_user_audit_logs",
+            "list_system_alerts",
+            "list_incident_postmortems",
+            "get_service_slo_report"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 10.428777000000082
+        },
+        {
+          "id": "mt_pr_authors_and_review_threads",
+          "set": "multi_tool",
+          "query": "match open pull requests in core-api to the internal employee directory by GitHub handle and fetch any inline reviewer feedback on them",
+          "expectedTools": [
+            "list_pull_requests",
+            "list_users",
+            "list_code_review_comments"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_pull_requests",
+            "list_code_review_comments",
+            "list_repo_commits",
+            "get_repo_branches",
+            "list_users"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 12.467838000000484
+        },
+        {
+          "id": "mt_user_offboarding_check",
+          "set": "multi_tool",
+          "query": "before offboarding usr_007, check their active RBAC roles, recent SSO sign-in timestamps, and any remaining promotional credits on their billing account",
+          "expectedTools": [
+            "get_user_permissions",
+            "get_user_login_history",
+            "list_billing_credits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_billing_credits",
+            "get_user_permissions",
+            "get_user_login_history",
+            "get_billing_payment_methods",
+            "get_billing_subscription"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 14.523075999999492
+        },
+        {
+          "id": "mt_repo_commits_and_slo",
+          "set": "multi_tool",
+          "query": "for the payments-api service and billing repo, compare current monthly availability burn against recent commits pushed to main",
+          "expectedTools": [
+            "get_service_slo_report",
+            "list_repo_commits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "list_repo_commits",
+            "get_repo_branches",
+            "list_pull_requests",
+            "get_billing_subscription"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 9.663572000000386
+        },
+        {
+          "id": "neg_current_unpaid_not_archived",
+          "set": "negation_and_scope",
+          "query": "show current unpaid charges for usr_002 — not closed 2024 historical archives or promotional discounts",
+          "expectedTools": [
+            "list_invoices"
+          ],
+          "antiTools": [
+            "list_archived_invoices",
+            "list_billing_credits"
+          ],
+          "top5Tools": [
+            "list_archived_invoices",
+            "list_billing_credits",
+            "list_incident_postmortems",
+            "audit_delete_buckets_36",
+            "list_invoices"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": true,
+          "reciprocalRank": 0.2,
+          "latencyMs": 13.06543099999999
+        },
+        {
+          "id": "neg_open_prs_not_review_comments",
+          "set": "negation_and_scope",
+          "query": "list open pull requests in core-api, just the PR summaries and authors, not inline code review comment threads or branch protection rules",
+          "expectedTools": [
+            "list_pull_requests"
+          ],
+          "antiTools": [
+            "list_code_review_comments",
+            "get_repo_branches",
+            "list_repo_commits"
+          ],
+          "top5Tools": [
+            "list_code_review_comments",
+            "list_pull_requests",
+            "get_repo_branches",
+            "list_repo_commits",
+            "list_incidents"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": true,
+          "reciprocalRank": 0.5,
+          "latencyMs": 12.769927999999709
+        },
+        {
+          "id": "neg_firing_alerts_not_silences",
+          "set": "negation_and_scope",
+          "query": "which production alerts are actively firing right now, excluding snoozed maintenance windows and historical outage postmortems",
+          "expectedTools": [
+            "list_system_alerts"
+          ],
+          "antiTools": [
+            "list_alert_silences",
+            "list_incident_postmortems"
+          ],
+          "top5Tools": [
+            "list_alert_silences",
+            "list_incident_postmortems",
+            "list_system_alerts",
+            "list_incidents",
+            "search_user_audit_logs"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": true,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 11.59216799999922
+        },
+        {
+          "id": "neg_squad_roster_not_audit_logs",
+          "set": "negation_and_scope",
+          "query": "give me the engineering squad headcount and roster links for infra, rather than individual user profiles, activity audit logs, or RBAC permissions",
+          "expectedTools": [
+            "list_team_memberships"
+          ],
+          "antiTools": [
+            "list_users",
+            "search_user_audit_logs",
+            "get_user_permissions"
+          ],
+          "top5Tools": [
+            "list_team_memberships",
+            "search_user_audit_logs",
+            "get_user_permissions",
+            "list_users",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 11.99962300000061
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "supported": true,
+      "loadTimeMs": 186.30867099999978,
+      "rssDeltaMb": 48.0546875,
+      "avgQueryMs": 18.34814024000003,
+      "p95QueryMs": 34.81206900000052,
+      "mrr": 0.8146666666666667,
+      "recallAt1Pct": 76,
+      "recallAt3Pct": 88,
+      "recallAt5Pct": 92,
+      "allExpectedAt5Pct": 84,
+      "confusionAt1Pct": 8.333333333333334,
+      "categoryBreakdown": [
+        {
+          "category": "near_miss",
+          "count": 8,
+          "recallAt1Pct": 62.5,
+          "recallAt3Pct": 87.5,
+          "recallAt5Pct": 87.5,
+          "allExpectedAt5Pct": 87.5,
+          "mrr": 0.7291666666666666,
+          "confusionAt1Pct": 12.5
+        },
+        {
+          "category": "idiomatic",
+          "count": 7,
+          "recallAt1Pct": 57.142857142857146,
+          "recallAt3Pct": 71.42857142857143,
+          "recallAt5Pct": 85.71428571428571,
+          "allExpectedAt5Pct": 85.71428571428571,
+          "mrr": 0.6476190476190476,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "multi_tool",
+          "count": 6,
+          "recallAt1Pct": 100,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 66.66666666666667,
+          "mrr": 1,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "negation_and_scope",
+          "count": 4,
+          "recallAt1Pct": 100,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 100,
+          "mrr": 1,
+          "confusionAt1Pct": 0
+        }
+      ],
+      "caseResults": [
+        {
+          "id": "nm_archived_vs_current_invoices",
+          "set": "near_miss",
+          "query": "pull the closed FY2024 billing statements for customer usr_004 for our annual tax audit",
+          "expectedTools": [
+            "list_archived_invoices"
+          ],
+          "antiTools": [
+            "list_invoices",
+            "get_invoice_pdf"
+          ],
+          "top5Tools": [
+            "list_billing_credits",
+            "list_invoices",
+            "list_archived_invoices",
+            "get_billing_payment_methods",
+            "search_user_audit_logs"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 11.516537999999855
+        },
+        {
+          "id": "nm_postmortems_vs_incidents",
+          "set": "near_miss",
+          "query": "read the root-cause writeups the payments squad published after past outages",
+          "expectedTools": [
+            "list_incident_postmortems"
+          ],
+          "antiTools": [
+            "list_incidents",
+            "get_incident_timeline"
+          ],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_incident_postmortems",
+            "list_incidents",
+            "list_team_memberships",
+            "list_oncall_rotations"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 9.577765
+        },
+        {
+          "id": "nm_timeline_vs_incidents",
+          "set": "near_miss",
+          "query": "step-by-step minute-by-minute event log for outage inc_502",
+          "expectedTools": [
+            "get_incident_timeline"
+          ],
+          "antiTools": [
+            "list_incidents",
+            "list_incident_postmortems"
+          ],
+          "top5Tools": [
+            "list_incidents",
+            "search_user_audit_logs",
+            "list_incident_postmortems",
+            "storage_get_events_74",
+            "storage_export_events_50"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": false,
+          "allExpectedAt5": false,
+          "antiToolAt1": true,
+          "reciprocalRank": 0,
+          "latencyMs": 8.685500999999931
+        },
+        {
+          "id": "nm_review_comments_vs_prs",
+          "set": "near_miss",
+          "query": "fetch the inline feedback notes reviewers left on PR #101 in core-api",
+          "expectedTools": [
+            "list_code_review_comments"
+          ],
+          "antiTools": [
+            "list_pull_requests",
+            "list_repo_commits"
+          ],
+          "top5Tools": [
+            "list_code_review_comments",
+            "list_pull_requests",
+            "list_repo_commits",
+            "get_repo_branches",
+            "get_user_permissions"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 10.028954999999769
+        },
+        {
+          "id": "nm_branches_vs_commits",
+          "set": "near_miss",
+          "query": "check which branches in core-api have force-push and merge protection enabled",
+          "expectedTools": [
+            "get_repo_branches"
+          ],
+          "antiTools": [
+            "list_repo_commits",
+            "list_pull_requests"
+          ],
+          "top5Tools": [
+            "get_repo_branches",
+            "list_repo_commits",
+            "list_pull_requests",
+            "flags_get_pipelines_16",
+            "flags_sync_pipelines_48"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 22.473487000000205
+        },
+        {
+          "id": "nm_billing_credits_vs_invoices",
+          "set": "near_miss",
+          "query": "see how much promo discount or courtesy credit was applied to usr_010's account",
+          "expectedTools": [
+            "list_billing_credits"
+          ],
+          "antiTools": [
+            "list_invoices",
+            "get_billing_subscription"
+          ],
+          "top5Tools": [
+            "list_billing_credits",
+            "get_billing_payment_methods",
+            "get_billing_subscription",
+            "list_invoices",
+            "get_user_login_history"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 10.521746999999777
+        },
+        {
+          "id": "nm_login_history_vs_audit_logs",
+          "set": "near_miss",
+          "query": "when did usr_007 last sign in via Okta SSO and start a new browser session",
+          "expectedTools": [
+            "get_user_login_history"
+          ],
+          "antiTools": [
+            "search_user_audit_logs",
+            "get_user"
+          ],
+          "top5Tools": [
+            "get_user_login_history",
+            "secrets_validate_dashboards_63",
+            "kubernetes_validate_pods_61",
+            "secrets_update_dashboards_31",
+            "kubernetes_delete_pods_37"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 23.806408999999803
+        },
+        {
+          "id": "nm_permissions_vs_team_memberships",
+          "set": "near_miss",
+          "query": "audit whether usr_012 holds elevated delete privileges or only read-only access",
+          "expectedTools": [
+            "get_user_permissions"
+          ],
+          "antiTools": [
+            "list_team_memberships",
+            "get_user",
+            "list_users"
+          ],
+          "top5Tools": [
+            "get_user_permissions",
+            "audit_delete_buckets_36",
+            "search_user_audit_logs",
+            "storage_delete_events_34",
+            "secrets_delete_dashboards_39"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 11.002952000000732
+        },
+        {
+          "id": "idio_oncall_wakes_up",
+          "set": "idiomatic",
+          "query": "who wakes up at 3am if payments catches fire",
+          "expectedTools": [
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_alert_silences",
+            "get_billing_subscription",
+            "get_service_slo_report",
+            "list_system_alerts"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": false,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0,
+          "latencyMs": 6.37218699999994
+        },
+        {
+          "id": "idio_accounting_receipt",
+          "set": "idiomatic",
+          "query": "grab a downloadable copy of charge inv_1012 so finance can file it",
+          "expectedTools": [
+            "get_invoice_pdf"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_archived_invoices",
+            "list_billing_credits",
+            "list_invoices",
+            "get_invoice_pdf"
+          ],
+          "hitAt1": false,
+          "hitAt3": false,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.2,
+          "latencyMs": 10.975662000000739
+        },
+        {
+          "id": "idio_uptime_promise",
+          "set": "idiomatic",
+          "query": "are we burning through our 99.9% uptime promise on payments-api",
+          "expectedTools": [
+            "get_service_slo_report"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "get_billing_payment_methods",
+            "get_service_runbook",
+            "list_billing_credits",
+            "get_billing_subscription"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 9.765808000000106
+        },
+        {
+          "id": "idio_card_on_file",
+          "set": "idiomatic",
+          "query": "see which bank account or card usr_009 uses for autopay",
+          "expectedTools": [
+            "get_billing_payment_methods"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_billing_credits",
+            "list_invoices",
+            "get_billing_subscription",
+            "analytics_validate_tokens_59"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 9.242126000000098
+        },
+        {
+          "id": "idio_fix_playbook",
+          "set": "idiomatic",
+          "query": "what's the emergency checklist to stabilize billing-worker when its queue backs up",
+          "expectedTools": [
+            "get_service_runbook"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_system_alerts",
+            "list_alert_silences",
+            "get_service_runbook",
+            "list_invoices",
+            "list_billing_credits"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 10.570091999999931
+        },
+        {
+          "id": "idio_snoozed_paging",
+          "set": "idiomatic",
+          "query": "did someone hush the paging noise for cdn-edge during tonight's deploy window",
+          "expectedTools": [
+            "list_alert_silences"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_alert_silences",
+            "kubernetes_delete_pods_37",
+            "kubernetes_update_pods_29",
+            "storage_delete_events_34",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 8.813238999999157
+        },
+        {
+          "id": "idio_whodunit_activity",
+          "set": "idiomatic",
+          "query": "trace who changed settings or exported data in the security org this week",
+          "expectedTools": [
+            "search_user_audit_logs"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "search_user_audit_logs",
+            "list_incidents",
+            "secrets_export_dashboards_55",
+            "audit_export_buckets_52",
+            "storage_export_events_50"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 9.745969999999943
+        },
+        {
+          "id": "mt_overdue_enterprise_accounts",
+          "set": "multi_tool",
+          "query": "find enterprise customers with overdue bills and verify what seat plan they are subscribed to",
+          "expectedTools": [
+            "list_users",
+            "list_invoices",
+            "get_billing_subscription"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_subscription",
+            "list_invoices",
+            "list_billing_credits",
+            "list_archived_invoices",
+            "get_billing_payment_methods"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 23.175994000000173
+        },
+        {
+          "id": "mt_critical_alert_oncall_runbook",
+          "set": "multi_tool",
+          "query": "for any critical infrastructure alarm currently firing, pull the recovery steps and check who is holding the pager for that squad",
+          "expectedTools": [
+            "list_system_alerts",
+            "get_service_runbook",
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_system_alerts",
+            "list_oncall_rotations",
+            "get_service_runbook",
+            "list_team_memberships",
+            "list_alert_silences"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 34.81206900000052
+        },
+        {
+          "id": "mt_open_incident_owner_and_timeline",
+          "set": "multi_tool",
+          "query": "look up the open service outages, identify the full contact profile of each assigned owner, and pull their chronological event logs",
+          "expectedTools": [
+            "list_incidents",
+            "get_user",
+            "get_incident_timeline"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_incidents",
+            "search_user_audit_logs",
+            "list_users",
+            "list_system_alerts",
+            "list_incident_postmortems"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 31.29898400000002
+        },
+        {
+          "id": "mt_pr_authors_and_review_threads",
+          "set": "multi_tool",
+          "query": "match open pull requests in core-api to the internal employee directory by GitHub handle and fetch any inline reviewer feedback on them",
+          "expectedTools": [
+            "list_pull_requests",
+            "list_users",
+            "list_code_review_comments"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_pull_requests",
+            "list_code_review_comments",
+            "list_repo_commits",
+            "get_repo_branches",
+            "list_users"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 29.36569800000052
+        },
+        {
+          "id": "mt_user_offboarding_check",
+          "set": "multi_tool",
+          "query": "before offboarding usr_007, check their active RBAC roles, recent SSO sign-in timestamps, and any remaining promotional credits on their billing account",
+          "expectedTools": [
+            "get_user_permissions",
+            "get_user_login_history",
+            "list_billing_credits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_user_permissions",
+            "list_billing_credits",
+            "get_user_login_history",
+            "get_billing_payment_methods",
+            "get_billing_subscription"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 42.50768900000003
+        },
+        {
+          "id": "mt_repo_commits_and_slo",
+          "set": "multi_tool",
+          "query": "for the payments-api service and billing repo, compare current monthly availability burn against recent commits pushed to main",
+          "expectedTools": [
+            "get_service_slo_report",
+            "list_repo_commits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "list_repo_commits",
+            "get_billing_payment_methods",
+            "get_repo_branches",
+            "list_pull_requests"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 26.98501699999997
+        },
+        {
+          "id": "neg_current_unpaid_not_archived",
+          "set": "negation_and_scope",
+          "query": "show current unpaid charges for usr_002 — not closed 2024 historical archives or promotional discounts",
+          "expectedTools": [
+            "list_invoices"
+          ],
+          "antiTools": [
+            "list_archived_invoices",
+            "list_billing_credits"
+          ],
+          "top5Tools": [
+            "list_invoices",
+            "get_billing_payment_methods",
+            "list_billing_credits",
+            "list_incidents",
+            "get_service_slo_report"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 15.962375999999495
+        },
+        {
+          "id": "neg_open_prs_not_review_comments",
+          "set": "negation_and_scope",
+          "query": "list open pull requests in core-api, just the PR summaries and authors, not inline code review comment threads or branch protection rules",
+          "expectedTools": [
+            "list_pull_requests"
+          ],
+          "antiTools": [
+            "list_code_review_comments",
+            "get_repo_branches",
+            "list_repo_commits"
+          ],
+          "top5Tools": [
+            "list_pull_requests",
+            "list_repo_commits",
+            "list_incidents",
+            "get_repo_branches",
+            "search_user_audit_logs"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 33.019193999999516
+        },
+        {
+          "id": "neg_firing_alerts_not_silences",
+          "set": "negation_and_scope",
+          "query": "which production alerts are actively firing right now, excluding snoozed maintenance windows and historical outage postmortems",
+          "expectedTools": [
+            "list_system_alerts"
+          ],
+          "antiTools": [
+            "list_alert_silences",
+            "list_incident_postmortems"
+          ],
+          "top5Tools": [
+            "list_system_alerts",
+            "list_alert_silences",
+            "list_incidents",
+            "search_user_audit_logs",
+            "storage_get_events_74"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 17.59451900000022
+        },
+        {
+          "id": "neg_squad_roster_not_audit_logs",
+          "set": "negation_and_scope",
+          "query": "give me the engineering squad headcount and roster links for infra, rather than individual user profiles, activity audit logs, or RBAC permissions",
+          "expectedTools": [
+            "list_team_memberships"
+          ],
+          "antiTools": [
+            "list_users",
+            "search_user_audit_logs",
+            "get_user_permissions"
+          ],
+          "top5Tools": [
+            "list_team_memberships",
+            "list_oncall_rotations",
+            "flags_list_pipelines_72",
+            "flags_list_pipelines_8",
+            "kubernetes_list_pods_5"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 30.883528000000297
+        }
+      ]
+    }
+  ]
+}

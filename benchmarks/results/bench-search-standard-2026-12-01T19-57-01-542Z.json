@@ -1,0 +1,1354 @@
+{
+  "generatedAt": "2026-12-01T19:57:01.540Z",
+  "suite": "standard",
+  "toolCount": 100,
+  "queryCount": 12,
+  "cases": [
+    {
+      "id": "task_user_plan",
+      "set": "A_task",
+      "query": "membership tier and seat allowance for an account",
+      "expectedTools": [
+        "list_users",
+        "get_billing_subscription"
+      ]
+    },
+    {
+      "id": "task_unpaid_bills",
+      "set": "A_task",
+      "query": "big unpaid bills past due strictly above 500 dollars",
+      "expectedTools": [
+        "list_invoices"
+      ]
+    },
+    {
+      "id": "task_active_outages",
+      "set": "A_task",
+      "query": "currently ongoing outages grouped by responsible person squad",
+      "expectedTools": [
+        "list_incidents",
+        "get_user"
+      ]
+    },
+    {
+      "id": "task_pr_review",
+      "set": "A_task",
+      "query": "top tier customers with unresolved code changes waiting for review",
+      "expectedTools": [
+        "list_pull_requests",
+        "list_users"
+      ]
+    },
+    {
+      "id": "task_severe_alarms",
+      "set": "A_task",
+      "query": "severe alarms firing and remediation playbook for affected component",
+      "expectedTools": [
+        "list_system_alerts",
+        "get_service_runbook"
+      ]
+    },
+    {
+      "id": "unseen_admin_rights",
+      "set": "B_unseen",
+      "query": "who has admin rights and access roles on this account",
+      "expectedTools": [
+        "get_user_permissions"
+      ]
+    },
+    {
+      "id": "unseen_printable_receipt",
+      "set": "B_unseen",
+      "query": "download a printable receipt document",
+      "expectedTools": [
+        "get_invoice_pdf"
+      ]
+    },
+    {
+      "id": "unseen_pager_tonight",
+      "set": "B_unseen",
+      "query": "who is carrying the pager tonight on primary duty",
+      "expectedTools": [
+        "list_oncall_rotations"
+      ]
+    },
+    {
+      "id": "unseen_reliability_budget",
+      "set": "B_unseen",
+      "query": "is our uptime reliability error budget burning too fast",
+      "expectedTools": [
+        "get_service_slo_report"
+      ]
+    },
+    {
+      "id": "unseen_notifications_snoozed",
+      "set": "B_unseen",
+      "query": "check if monitoring notifications are muted during maintenance",
+      "expectedTools": [
+        "list_alert_silences"
+      ]
+    },
+    {
+      "id": "unseen_git_history",
+      "set": "B_unseen",
+      "query": "inspect recent git history pushed to main",
+      "expectedTools": [
+        "list_repo_commits"
+      ]
+    },
+    {
+      "id": "unseen_credit_card",
+      "set": "B_unseen",
+      "query": "which credit card or bank method is saved on file",
+      "expectedTools": [
+        "get_billing_payment_methods"
+      ]
+    }
+  ],
+  "results": [
+    {
+      "mode": "bm25",
+      "supported": true,
+      "loadTimeMs": 0,
+      "rssDeltaMb": 0,
+      "avgQueryMs": 1.5115537499999998,
+      "p95QueryMs": 12.216803000000027,
+      "mrr": 0.861111111111111,
+      "recallAt1Pct": 75,
+      "recallAt3Pct": 100,
+      "recallAt5Pct": 100,
+      "allExpectedAt5Pct": 83.33333333333333,
+      "confusionAt1Pct": 0,
+      "categoryBreakdown": [
+        {
+          "category": "A_task",
+          "count": 5,
+          "recallAt1Pct": 40,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 60,
+          "mrr": 0.6666666666666666,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "B_unseen",
+          "count": 7,
+          "recallAt1Pct": 100,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 100,
+          "mrr": 1,
+          "confusionAt1Pct": 0
+        }
+      ],
+      "caseResults": [
+        {
+          "id": "task_user_plan",
+          "set": "A_task",
+          "query": "membership tier and seat allowance for an account",
+          "expectedTools": [
+            "list_users",
+            "get_billing_subscription"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_subscription",
+            "list_team_memberships",
+            "list_billing_credits",
+            "get_user_permissions",
+            "list_users"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 1.263590000000022
+        },
+        {
+          "id": "task_unpaid_bills",
+          "set": "A_task",
+          "query": "big unpaid bills past due strictly above 500 dollars",
+          "expectedTools": [
+            "list_invoices"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_invoice_pdf",
+            "list_invoices",
+            "list_archived_invoices",
+            "list_billing_credits",
+            "get_billing_subscription"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 0.6820450000000164
+        },
+        {
+          "id": "task_active_outages",
+          "set": "A_task",
+          "query": "currently ongoing outages grouped by responsible person squad",
+          "expectedTools": [
+            "list_incidents",
+            "get_user"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_team_memberships",
+            "list_incident_postmortems",
+            "list_incidents",
+            "list_pull_requests",
+            "list_users"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 0.5696729999999661
+        },
+        {
+          "id": "task_pr_review",
+          "set": "A_task",
+          "query": "top tier customers with unresolved code changes waiting for review",
+          "expectedTools": [
+            "list_pull_requests",
+            "list_users"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_code_review_comments",
+            "list_pull_requests",
+            "get_billing_subscription",
+            "list_repo_commits",
+            "list_billing_credits"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 1.0638250000000085
+        },
+        {
+          "id": "task_severe_alarms",
+          "set": "A_task",
+          "query": "severe alarms firing and remediation playbook for affected component",
+          "expectedTools": [
+            "list_system_alerts",
+            "get_service_runbook"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_system_alerts",
+            "get_service_runbook",
+            "list_alert_silences"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.6469839999999749
+        },
+        {
+          "id": "unseen_admin_rights",
+          "set": "B_unseen",
+          "query": "who has admin rights and access roles on this account",
+          "expectedTools": [
+            "get_user_permissions"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_user_permissions",
+            "list_billing_credits",
+            "list_pull_requests",
+            "list_invoices",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 12.216803000000027
+        },
+        {
+          "id": "unseen_printable_receipt",
+          "set": "B_unseen",
+          "query": "download a printable receipt document",
+          "expectedTools": [
+            "get_invoice_pdf"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_invoice_pdf",
+            "list_incident_postmortems",
+            "list_invoices",
+            "list_archived_invoices",
+            "list_billing_credits"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.4172229999999786
+        },
+        {
+          "id": "unseen_pager_tonight",
+          "set": "B_unseen",
+          "query": "who is carrying the pager tonight on primary duty",
+          "expectedTools": [
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_oncall_rotations"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.2642609999999763
+        },
+        {
+          "id": "unseen_reliability_budget",
+          "set": "B_unseen",
+          "query": "is our uptime reliability error budget burning too fast",
+          "expectedTools": [
+            "get_service_slo_report"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.26037999999999784
+        },
+        {
+          "id": "unseen_notifications_snoozed",
+          "set": "B_unseen",
+          "query": "check if monitoring notifications are muted during maintenance",
+          "expectedTools": [
+            "list_alert_silences"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_alert_silences",
+            "list_system_alerts"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.27840600000001814
+        },
+        {
+          "id": "unseen_git_history",
+          "set": "B_unseen",
+          "query": "inspect recent git history pushed to main",
+          "expectedTools": [
+            "list_repo_commits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_repo_commits",
+            "get_user_login_history",
+            "list_pull_requests",
+            "get_repo_branches",
+            "list_code_review_comments"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.2442350000000033
+        },
+        {
+          "id": "unseen_credit_card",
+          "set": "B_unseen",
+          "query": "which credit card or bank method is saved on file",
+          "expectedTools": [
+            "get_billing_payment_methods"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_billing_credits"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.23122000000000753
+        }
+      ]
+    },
+    {
+      "mode": "bm25-fallback",
+      "supported": true,
+      "loadTimeMs": 0,
+      "rssDeltaMb": 0,
+      "avgQueryMs": 2.484124999999949,
+      "p95QueryMs": 7.854119999999966,
+      "mrr": 0.9027777777777778,
+      "recallAt1Pct": 83.33333333333333,
+      "recallAt3Pct": 100,
+      "recallAt5Pct": 100,
+      "allExpectedAt5Pct": 83.33333333333333,
+      "confusionAt1Pct": 0,
+      "categoryBreakdown": [
+        {
+          "category": "A_task",
+          "count": 5,
+          "recallAt1Pct": 60,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 60,
+          "mrr": 0.7666666666666667,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "B_unseen",
+          "count": 7,
+          "recallAt1Pct": 100,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 100,
+          "mrr": 1,
+          "confusionAt1Pct": 0
+        }
+      ],
+      "caseResults": [
+        {
+          "id": "task_user_plan",
+          "set": "A_task",
+          "query": "membership tier and seat allowance for an account",
+          "expectedTools": [
+            "list_users",
+            "get_billing_subscription"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_subscription",
+            "list_team_memberships",
+            "list_billing_credits",
+            "get_user_permissions",
+            "list_users"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 1.0134009999997033
+        },
+        {
+          "id": "task_unpaid_bills",
+          "set": "A_task",
+          "query": "big unpaid bills past due strictly above 500 dollars",
+          "expectedTools": [
+            "list_invoices"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_invoices",
+            "list_archived_invoices",
+            "get_invoice_pdf",
+            "list_billing_credits",
+            "list_incident_postmortems"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 7.854119999999966
+        },
+        {
+          "id": "task_active_outages",
+          "set": "A_task",
+          "query": "currently ongoing outages grouped by responsible person squad",
+          "expectedTools": [
+            "list_incidents",
+            "get_user"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_incident_postmortems",
+            "list_team_memberships",
+            "list_incidents",
+            "list_oncall_rotations",
+            "list_users"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 7.778233999999884
+        },
+        {
+          "id": "task_pr_review",
+          "set": "A_task",
+          "query": "top tier customers with unresolved code changes waiting for review",
+          "expectedTools": [
+            "list_pull_requests",
+            "list_users"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_code_review_comments",
+            "list_pull_requests",
+            "get_billing_subscription",
+            "list_repo_commits",
+            "list_billing_credits"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 0.7057110000000648
+        },
+        {
+          "id": "task_severe_alarms",
+          "set": "A_task",
+          "query": "severe alarms firing and remediation playbook for affected component",
+          "expectedTools": [
+            "list_system_alerts",
+            "get_service_runbook"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_system_alerts",
+            "get_service_runbook",
+            "list_alert_silences"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.6780530000000908
+        },
+        {
+          "id": "unseen_admin_rights",
+          "set": "B_unseen",
+          "query": "who has admin rights and access roles on this account",
+          "expectedTools": [
+            "get_user_permissions"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_user_permissions",
+            "list_billing_credits",
+            "list_pull_requests",
+            "list_invoices",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.9199200000002747
+        },
+        {
+          "id": "unseen_printable_receipt",
+          "set": "B_unseen",
+          "query": "download a printable receipt document",
+          "expectedTools": [
+            "get_invoice_pdf"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_invoice_pdf",
+            "list_incident_postmortems",
+            "list_invoices",
+            "list_archived_invoices",
+            "list_billing_credits"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.6723289999999906
+        },
+        {
+          "id": "unseen_pager_tonight",
+          "set": "B_unseen",
+          "query": "who is carrying the pager tonight on primary duty",
+          "expectedTools": [
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_oncall_rotations"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.5703899999998612
+        },
+        {
+          "id": "unseen_reliability_budget",
+          "set": "B_unseen",
+          "query": "is our uptime reliability error budget burning too fast",
+          "expectedTools": [
+            "get_service_slo_report"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "list_system_alerts",
+            "list_incident_postmortems",
+            "audit_update_buckets_28",
+            "audit_validate_buckets_60"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 7.336636999999882
+        },
+        {
+          "id": "unseen_notifications_snoozed",
+          "set": "B_unseen",
+          "query": "check if monitoring notifications are muted during maintenance",
+          "expectedTools": [
+            "list_alert_silences"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_alert_silences",
+            "list_system_alerts"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.4382270000000972
+        },
+        {
+          "id": "unseen_git_history",
+          "set": "B_unseen",
+          "query": "inspect recent git history pushed to main",
+          "expectedTools": [
+            "list_repo_commits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_repo_commits",
+            "get_user_login_history",
+            "list_pull_requests",
+            "get_repo_branches",
+            "list_code_review_comments"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 1.401151999999911
+        },
+        {
+          "id": "unseen_credit_card",
+          "set": "B_unseen",
+          "query": "which credit card or bank method is saved on file",
+          "expectedTools": [
+            "get_billing_payment_methods"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_billing_credits"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 0.4413259999996626
+        }
+      ]
+    },
+    {
+      "mode": "embedding",
+      "supported": true,
+      "loadTimeMs": 206.0817219999999,
+      "rssDeltaMb": 87.37109375,
+      "avgQueryMs": 7.618617583333389,
+      "p95QueryMs": 9.095604000000094,
+      "mrr": 0.9027777777777778,
+      "recallAt1Pct": 83.33333333333333,
+      "recallAt3Pct": 100,
+      "recallAt5Pct": 100,
+      "allExpectedAt5Pct": 83.33333333333333,
+      "confusionAt1Pct": 0,
+      "categoryBreakdown": [
+        {
+          "category": "A_task",
+          "count": 5,
+          "recallAt1Pct": 60,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 60,
+          "mrr": 0.7666666666666667,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "B_unseen",
+          "count": 7,
+          "recallAt1Pct": 100,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 100,
+          "mrr": 1,
+          "confusionAt1Pct": 0
+        }
+      ],
+      "caseResults": [
+        {
+          "id": "task_user_plan",
+          "set": "A_task",
+          "query": "membership tier and seat allowance for an account",
+          "expectedTools": [
+            "list_users",
+            "get_billing_subscription"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_subscription",
+            "list_billing_credits",
+            "list_team_memberships",
+            "get_user_permissions",
+            "list_users"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 6.026387999999315
+        },
+        {
+          "id": "task_unpaid_bills",
+          "set": "A_task",
+          "query": "big unpaid bills past due strictly above 500 dollars",
+          "expectedTools": [
+            "list_invoices"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_invoices",
+            "list_archived_invoices",
+            "get_invoice_pdf",
+            "list_billing_credits",
+            "list_incident_postmortems"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 8.626986000000215
+        },
+        {
+          "id": "task_active_outages",
+          "set": "A_task",
+          "query": "currently ongoing outages grouped by responsible person squad",
+          "expectedTools": [
+            "list_incidents",
+            "get_user"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_incident_postmortems",
+            "list_team_memberships",
+            "list_incidents",
+            "list_oncall_rotations",
+            "list_users"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 6.8268669999997655
+        },
+        {
+          "id": "task_pr_review",
+          "set": "A_task",
+          "query": "top tier customers with unresolved code changes waiting for review",
+          "expectedTools": [
+            "list_pull_requests",
+            "list_users"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_code_review_comments",
+            "list_pull_requests",
+            "list_billing_credits",
+            "get_billing_subscription",
+            "list_repo_commits"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.5,
+          "latencyMs": 9.095604000000094
+        },
+        {
+          "id": "task_severe_alarms",
+          "set": "A_task",
+          "query": "severe alarms firing and remediation playbook for affected component",
+          "expectedTools": [
+            "list_system_alerts",
+            "get_service_runbook"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_system_alerts",
+            "list_alert_silences",
+            "get_service_runbook",
+            "list_incidents",
+            "search_user_audit_logs"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 7.766413000000284
+        },
+        {
+          "id": "unseen_admin_rights",
+          "set": "B_unseen",
+          "query": "who has admin rights and access roles on this account",
+          "expectedTools": [
+            "get_user_permissions"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_user_permissions",
+            "list_billing_credits",
+            "secrets_delete_dashboards_39",
+            "get_billing_subscription",
+            "secrets_list_dashboards_71"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 8.477380000000267
+        },
+        {
+          "id": "unseen_printable_receipt",
+          "set": "B_unseen",
+          "query": "download a printable receipt document",
+          "expectedTools": [
+            "get_invoice_pdf"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_invoice_pdf",
+            "list_archived_invoices",
+            "list_invoices",
+            "list_incident_postmortems",
+            "get_billing_payment_methods"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 6.264608000000408
+        },
+        {
+          "id": "unseen_pager_tonight",
+          "set": "B_unseen",
+          "query": "who is carrying the pager tonight on primary duty",
+          "expectedTools": [
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_oncall_rotations",
+            "get_service_slo_report",
+            "get_service_runbook",
+            "list_incident_postmortems",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 8.403046000000359
+        },
+        {
+          "id": "unseen_reliability_budget",
+          "set": "B_unseen",
+          "query": "is our uptime reliability error budget burning too fast",
+          "expectedTools": [
+            "get_service_slo_report"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "list_system_alerts",
+            "list_incident_postmortems",
+            "audit_update_buckets_28",
+            "audit_validate_buckets_60"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 6.640590999999404
+        },
+        {
+          "id": "unseen_notifications_snoozed",
+          "set": "B_unseen",
+          "query": "check if monitoring notifications are muted during maintenance",
+          "expectedTools": [
+            "list_alert_silences"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_alert_silences",
+            "list_system_alerts",
+            "get_service_slo_report",
+            "get_repo_branches",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 7.290662000000339
+        },
+        {
+          "id": "unseen_git_history",
+          "set": "B_unseen",
+          "query": "inspect recent git history pushed to main",
+          "expectedTools": [
+            "list_repo_commits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_repo_commits",
+            "get_repo_branches",
+            "list_pull_requests",
+            "get_user_login_history",
+            "list_code_review_comments"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 8.990423000000192
+        },
+        {
+          "id": "unseen_credit_card",
+          "set": "B_unseen",
+          "query": "which credit card or bank method is saved on file",
+          "expectedTools": [
+            "get_billing_payment_methods"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_billing_credits",
+            "list_invoices",
+            "storage_export_events_50",
+            "storage_validate_events_58"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 7.014443000000028
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "supported": true,
+      "loadTimeMs": 194.0805249999994,
+      "rssDeltaMb": 22.6015625,
+      "avgQueryMs": 10.372563333333195,
+      "p95QueryMs": 20.281772999999703,
+      "mrr": 0.888888888888889,
+      "recallAt1Pct": 83.33333333333333,
+      "recallAt3Pct": 100,
+      "recallAt5Pct": 100,
+      "allExpectedAt5Pct": 83.33333333333333,
+      "confusionAt1Pct": 0,
+      "categoryBreakdown": [
+        {
+          "category": "A_task",
+          "count": 5,
+          "recallAt1Pct": 60,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 60,
+          "mrr": 0.7333333333333334,
+          "confusionAt1Pct": 0
+        },
+        {
+          "category": "B_unseen",
+          "count": 7,
+          "recallAt1Pct": 100,
+          "recallAt3Pct": 100,
+          "recallAt5Pct": 100,
+          "allExpectedAt5Pct": 100,
+          "mrr": 1,
+          "confusionAt1Pct": 0
+        }
+      ],
+      "caseResults": [
+        {
+          "id": "task_user_plan",
+          "set": "A_task",
+          "query": "membership tier and seat allowance for an account",
+          "expectedTools": [
+            "list_users",
+            "get_billing_subscription"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_subscription",
+            "list_team_memberships",
+            "list_billing_credits",
+            "list_users",
+            "get_user_permissions"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 19.809900999999627
+        },
+        {
+          "id": "task_unpaid_bills",
+          "set": "A_task",
+          "query": "big unpaid bills past due strictly above 500 dollars",
+          "expectedTools": [
+            "list_invoices"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_invoices",
+            "list_archived_invoices",
+            "list_billing_credits",
+            "get_billing_payment_methods",
+            "list_incident_postmortems"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 7.576046000000133
+        },
+        {
+          "id": "task_active_outages",
+          "set": "A_task",
+          "query": "currently ongoing outages grouped by responsible person squad",
+          "expectedTools": [
+            "list_incidents",
+            "get_user"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_incident_postmortems",
+            "list_team_memberships",
+            "list_incidents",
+            "list_oncall_rotations",
+            "list_users"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 6.237099999999373
+        },
+        {
+          "id": "task_pr_review",
+          "set": "A_task",
+          "query": "top tier customers with unresolved code changes waiting for review",
+          "expectedTools": [
+            "list_pull_requests",
+            "list_users"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_code_review_comments",
+            "list_billing_credits",
+            "list_pull_requests",
+            "list_repo_commits",
+            "get_billing_subscription"
+          ],
+          "hitAt1": false,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": false,
+          "antiToolAt1": false,
+          "reciprocalRank": 0.3333333333333333,
+          "latencyMs": 9.528508999999758
+        },
+        {
+          "id": "task_severe_alarms",
+          "set": "A_task",
+          "query": "severe alarms firing and remediation playbook for affected component",
+          "expectedTools": [
+            "list_system_alerts",
+            "get_service_runbook"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_system_alerts",
+            "get_service_runbook",
+            "list_alert_silences",
+            "list_incidents",
+            "search_user_audit_logs"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 20.281772999999703
+        },
+        {
+          "id": "unseen_admin_rights",
+          "set": "B_unseen",
+          "query": "who has admin rights and access roles on this account",
+          "expectedTools": [
+            "get_user_permissions"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_user_permissions",
+            "list_billing_credits",
+            "get_billing_subscription",
+            "list_users",
+            "secrets_delete_dashboards_39"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 19.09442300000046
+        },
+        {
+          "id": "unseen_printable_receipt",
+          "set": "B_unseen",
+          "query": "download a printable receipt document",
+          "expectedTools": [
+            "get_invoice_pdf"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_invoice_pdf",
+            "list_archived_invoices",
+            "list_invoices",
+            "get_billing_payment_methods",
+            "list_incident_postmortems"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 6.831540999999561
+        },
+        {
+          "id": "unseen_pager_tonight",
+          "set": "B_unseen",
+          "query": "who is carrying the pager tonight on primary duty",
+          "expectedTools": [
+            "list_oncall_rotations"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_oncall_rotations",
+            "get_service_slo_report",
+            "get_service_runbook",
+            "list_incident_postmortems",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 6.720068999999967
+        },
+        {
+          "id": "unseen_reliability_budget",
+          "set": "B_unseen",
+          "query": "is our uptime reliability error budget burning too fast",
+          "expectedTools": [
+            "get_service_slo_report"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_service_slo_report",
+            "list_system_alerts",
+            "list_incident_postmortems",
+            "audit_update_buckets_28",
+            "audit_validate_buckets_60"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 6.60358400000041
+        },
+        {
+          "id": "unseen_notifications_snoozed",
+          "set": "B_unseen",
+          "query": "check if monitoring notifications are muted during maintenance",
+          "expectedTools": [
+            "list_alert_silences"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_alert_silences",
+            "list_system_alerts",
+            "get_service_slo_report",
+            "get_repo_branches",
+            "list_incidents"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 7.4634079999996175
+        },
+        {
+          "id": "unseen_git_history",
+          "set": "B_unseen",
+          "query": "inspect recent git history pushed to main",
+          "expectedTools": [
+            "list_repo_commits"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "list_repo_commits",
+            "get_repo_branches",
+            "list_pull_requests",
+            "get_user_login_history",
+            "list_code_review_comments"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 6.477528999999777
+        },
+        {
+          "id": "unseen_credit_card",
+          "set": "B_unseen",
+          "query": "which credit card or bank method is saved on file",
+          "expectedTools": [
+            "get_billing_payment_methods"
+          ],
+          "antiTools": [],
+          "top5Tools": [
+            "get_billing_payment_methods",
+            "list_billing_credits",
+            "list_invoices",
+            "storage_export_events_50",
+            "storage_validate_events_58"
+          ],
+          "hitAt1": true,
+          "hitAt3": true,
+          "hitAt5": true,
+          "allExpectedAt5": true,
+          "antiToolAt1": false,
+          "reciprocalRank": 1,
+          "latencyMs": 7.8468769999999495
+        }
+      ]
+    }
+  ]
+}

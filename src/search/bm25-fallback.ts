@@ -1,7 +1,7 @@
 import { rankToolsBm25 } from "../upstream/catalog.js";
 import { UpstreamToolInfo } from "../upstream/manager.js";
+import { extractPositiveClauses } from "./clauses.js";
 import { EmbeddingSearchBackend } from "./embedding.js";
-import { extractPositiveClauses } from "./nli.js";
 import { RankedTool, SearchBackend, SearchBackendMetrics } from "./types.js";
 
 export interface Bm25FallbackOptions {
