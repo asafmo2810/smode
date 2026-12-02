@@ -141,6 +141,28 @@ describe("1. Tool execution parity (direct MCP vs smode)", () => {
       // Raw base64 must not be duplicated into the JSON text block
       expect(smodeImg.content[0].text).not.toContain(imgBlock!.data!);
       expect(smodeImg.content[0].text).toContain("attached as MCP image content block");
+
+      // >256KB multimodal image must preserve exact base64 char count (no double-redaction)
+      const largeImg = (await smode.client.callTool({
+        name: "execute",
+        arguments: {
+          code: `return { shot: { type: "image", mimeType: "image/png", data: "A".repeat(320_000) } };`,
+        },
+      })) as { content: Array<{ type: string; data?: string; text?: string }> };
+      const largeImgBlock = largeImg.content.find((b) => b.type === "image");
+      expect(largeImgBlock?.data?.length).toBe(320_000);
+      expect(largeImg.content[0].text).toContain("(320000 base64 chars)");
+
+      // Domain object with type="resource" lacking text/blob must NOT be treated as an MCP EmbeddedResource
+      const domainRes = await smode.client.callTool({
+        name: "execute",
+        arguments: {
+          code: `return { item: { type: "resource", resource: { uri: "https://example.com/item", name: "Item" } } };`,
+        },
+      });
+      const parsedDomain = parseSmodeExecuteResponse(domainRes);
+      expect(parsedDomain.payload.ok).toBe(true);
+      expect(parsedDomain.content).toHaveLength(1);
     },
   );
 

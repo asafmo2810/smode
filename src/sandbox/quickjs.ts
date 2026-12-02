@@ -52,13 +52,17 @@ export interface SandboxExecuteResult {
   metrics: SandboxExecutionMetrics;
 }
 
+const REDACTED_MULTIMODAL_PLACEHOLDER_RE =
+  /^\[attached as MCP (?:image|audio|resource) content block \(\d+ (?:base64 )?chars\)\]$/;
+
 export function isMultimodalContentBlock(item: unknown): item is Record<string, unknown> {
   if (!item || typeof item !== "object" || Array.isArray(item)) return false;
   const block = item as Record<string, unknown>;
   if (
     (block.type === "image" || block.type === "audio") &&
     typeof block.data === "string" &&
-    typeof block.mimeType === "string"
+    typeof block.mimeType === "string" &&
+    !REDACTED_MULTIMODAL_PLACEHOLDER_RE.test(block.data)
   ) {
     return true;
   }
@@ -66,10 +70,15 @@ export function isMultimodalContentBlock(item: unknown): item is Record<string, 
     block.type === "resource" &&
     block.resource &&
     typeof block.resource === "object" &&
-    !Array.isArray(block.resource) &&
-    typeof (block.resource as Record<string, unknown>).uri === "string"
+    !Array.isArray(block.resource)
   ) {
-    return true;
+    const res = block.resource as Record<string, unknown>;
+    if (typeof res.uri !== "string") return false;
+    const hasValidText =
+      typeof res.text === "string" && !REDACTED_MULTIMODAL_PLACEHOLDER_RE.test(res.text);
+    const hasValidBlob =
+      typeof res.blob === "string" && !REDACTED_MULTIMODAL_PLACEHOLDER_RE.test(res.blob);
+    return hasValidText || hasValidBlob;
   }
   return false;
 }

@@ -449,6 +449,8 @@ export class UpstreamManager {
       return client;
     } catch (err) {
       this.clients.delete(rawServer);
+      const hadTools = this.toolsByServer.delete(rawServer);
+      this.toolJsToRaw.delete(rawServer);
       this.failedConnectAt.set(rawServer, Date.now());
       const message = err instanceof Error ? err.message : String(err);
       this.statusByServer.set(rawServer, {
@@ -459,6 +461,9 @@ export class UpstreamManager {
         toolCount: 0,
         error: message,
       });
+      if (hadTools) {
+        this.onToolsChanged?.(rawServer);
+      }
       try {
         await client.close();
       } catch {
