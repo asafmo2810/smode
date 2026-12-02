@@ -68,4 +68,76 @@ describe("BM25 + synonym catalog search & output shape inference", () => {
     const ranked = rankToolsBm25(tools, "unpaid bills");
     expect(ranked.slice(0, 3).map((r) => r.tool.name)).toContain("list_invoices");
   });
+
+  it("handles typos via trigram/edit-distance fallback and splits camelCase acronyms", () => {
+    const customTools: UpstreamToolInfo[] = [
+      {
+        server: "net",
+        jsServer: "net",
+        name: "getHTTPResponse",
+        jsName: "getHTTPResponse",
+        description: "Fetch an HTTP response payload",
+        inputSchema: { type: "object" },
+      },
+      {
+        server: "billing",
+        jsServer: "billing",
+        name: "list_invoices",
+        jsName: "list_invoices",
+        description: "List customer invoices",
+        inputSchema: { type: "object" },
+        annotations: { readOnlyHint: true },
+      },
+      {
+        server: "billing",
+        jsServer: "billing",
+        name: "delete_invoice",
+        jsName: "delete_invoice",
+        description: "Permanently delete an invoice",
+        inputSchema: { type: "object" },
+        annotations: { destructiveHint: true },
+      },
+    ];
+    const statuses: ServerConnectionStatus[] = [
+      { name: "net", jsName: "net", transport: "stdio", status: "connected", toolCount: 1 },
+      { name: "billing", jsName: "billing", transport: "stdio", status: "connected", toolCount: 2 },
+    ];
+
+    // Acronym boundary split
+    const httpRes = searchToolCatalog(customTools, statuses, { query: "http response" });
+    expect(httpRes).toContain("mcp.net.getHTTPResponse");
+
+    // Typo tolerance ("invoces" -> "invoices")
+    const typoRes = searchToolCatalog(customTools, statuses, { query: "invoces" });
+    expect(typoRes).toContain("mcp.billing.list_invoices");
+    expect(typoRes).toContain("[read-only]");
+    expect(typoRes).toContain("[destructive]");
+
+    // Action-verb disambiguation ("delete invoice" ranks delete_invoice #1)
+    const delRanked = rankToolsBm25(customTools, "delete invoice");
+    expect(delRanked[0].tool.name).toBe("delete_invoice");
+  });
+
+  it("supports multi-query RRF batch search, regex filtering, and TF-IDF server capability summary", () => {
+    const tools = toUpstreamTools();
+
+    // Multi-query RRF batch search resolves two unrelated domains in one call
+    const multi = searchToolCatalog(tools, STATUSES, {
+      queries: ["unpaid invoices", "pull requests review"],
+      limit: 6,
+    });
+    expect(multi).toContain("mcp.mock.list_invoices");
+    expect(multi).toContain("mcp.mock.list_pull_requests");
+
+    // Regex filter
+    const regexRes = searchToolCatalog(tools, STATUSES, {
+      regex: "^list_.*alert",
+      limit: 5,
+    });
+    expect(regexRes).toContain("mcp.mock.list_system_alerts");
+
+    // Invalid regex returns clear message
+    const badRegex = searchToolCatalog(tools, STATUSES, { regex: "[unclosed" });
+    expect(badRegex).toContain("Invalid regex pattern");
+  });
 });

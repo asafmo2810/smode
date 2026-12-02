@@ -1,6 +1,13 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolRequestSchema,
+  GetPromptRequestSchema,
+  ListPromptsRequestSchema,
+  ListResourcesRequestSchema,
+  ListToolsRequestSchema,
+  ReadResourceRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import { loadRegistry } from "../registry.js";
 import { executeInSandbox } from "../sandbox/quickjs.js";
 import { UpstreamServerConfig } from "../types.js";
@@ -9,13 +16,22 @@ import {
   SearchDetail,
   searchToolCatalog,
 } from "../upstream/catalog.js";
+import {
+  createEmbedderFromEnv,
+  HybridSearchOptions,
+  searchToolCatalogHybrid,
+} from "../upstream/hybrid-search.js";
 import { UpstreamManager } from "../upstream/manager.js";
+
+export type SearchMode = "lexical" | "hybrid";
 
 export interface SmodeServerOptions {
   registryPath?: string;
   servers?: Record<string, UpstreamServerConfig>;
   connectTimeoutMs?: number;
   callTimeoutMs?: number;
+  searchMode?: SearchMode;
+  hybridSearch?: HybridSearchOptions;
 }
 
 export const SEARCH_TOOL_DEF = {
@@ -29,9 +45,19 @@ export const SEARCH_TOOL_DEF = {
         type: "string",
         description: "Keywords to match tool names, servers, descriptions, or parameters.",
       },
+      queries: {
+        type: "array",
+        items: { type: "string" },
+        description:
+          "Optional list of separate keyword queries merged via Reciprocal Rank Fusion (useful for multi-domain tasks in one search call).",
+      },
       server: {
         type: "string",
         description: "Optional server name to filter results.",
+      },
+      regex: {
+        type: "string",
+        description: "Optional case-insensitive regular expression to filter tool names/descriptions.",
       },
       detail: {
         type: "string",
@@ -42,6 +68,10 @@ export const SEARCH_TOOL_DEF = {
       limit: {
         type: "number",
         description: "Maximum number of tools to return (default 20, max 100).",
+      },
+      offset: {
+        type: "number",
+        description: "Optional 0-based result offset for paginating large catalogs.",
       },
     },
   },
@@ -68,6 +98,33 @@ export const EXECUTE_TOOL_DEF = {
   },
 } as const;
 
+function isMultimodalContentBlock(item: unknown): item is Record<string, unknown> {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  const block = item as Record<string, unknown>;
+  if ((block.type === "image" || block.type === "audio") && typeof block.data === "string" && typeof block.mimeType === "string") {
+    return true;
+  }
+  if (
+    block.type === "resource" &&
+    block.resource &&
+    typeof block.resource === "object" &&
+    typeof (block.resource as Record<string, unknown>).uri === "string"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractMultimodalContentBlocks(result: unknown): Array<Record<string, unknown>> {
+  if (isMultimodalContentBlock(result)) {
+    return [result];
+  }
+  if (Array.isArray(result)) {
+    return result.filter(isMultimodalContentBlock);
+  }
+  return [];
+}
+
 export async function createSmodeServer(options: SmodeServerOptions): Promise<{
   server: Server;
   upstream: UpstreamManager;
@@ -82,9 +139,14 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
     }
   }
 
+  let cachedCapabilitySummary: string | null = null;
+
   const upstream = new UpstreamManager(configs, {
     connectTimeoutMs: options.connectTimeoutMs,
     callTimeoutMs: options.callTimeoutMs,
+    onToolsChanged: () => {
+      cachedCapabilitySummary = null;
+    },
   });
 
   const serverMappings = upstream.getServerMappings();
@@ -96,12 +158,28 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
   const server = new Server(
     { name: "smode", version: "0.1.0" },
     {
-      capabilities: { tools: {} },
+      capabilities: { tools: {}, resources: {}, prompts: {} },
       instructions: `smode wraps upstream MCP servers behind two tools: \`search\` and \`execute\`. ${initialServerNames} Always call \`search\` first to discover \`mcp.<server>.<tool>\` TypeScript signatures, then run JS/TS in \`execute\`.`,
     },
   );
 
-  let cachedCapabilitySummary: string | null = null;
+  server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    const resources = await upstream.listAllResources();
+    return { resources };
+  });
+
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    return upstream.readResource(request.params.uri);
+  });
+
+  server.setRequestHandler(ListPromptsRequestSchema, async () => {
+    const prompts = await upstream.listAllPrompts();
+    return { prompts };
+  });
+
+  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+    return upstream.getPrompt(request.params.name, request.params.arguments);
+  });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     if (cachedCapabilitySummary === null && serverMappings.length > 0) {
@@ -140,24 +218,42 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
 
     if (name === "search") {
       const query = typeof args.query === "string" ? args.query : undefined;
+      const queries = Array.isArray(args.queries)
+        ? args.queries.filter((q): q is string => typeof q === "string")
+        : undefined;
       const targetServer = typeof args.server === "string" ? args.server : undefined;
+      const regex = typeof args.regex === "string" ? args.regex : undefined;
       const detail =
         args.detail === "summary" || args.detail === "signatures" || args.detail === "schema"
           ? (args.detail as SearchDetail)
           : "signatures";
       const limit = typeof args.limit === "number" ? args.limit : undefined;
+      const offset = typeof args.offset === "number" ? args.offset : undefined;
 
       const { tools, statuses } = await upstream.discoverAllTools(targetServer);
-      if (!cachedCapabilitySummary) {
+      if (!cachedCapabilitySummary && !targetServer) {
         cachedCapabilitySummary = buildServerCapabilitySummary(tools, statuses);
       }
 
-      const output = searchToolCatalog(tools, statuses, {
+      const searchQuery = {
         query,
+        queries,
         server: targetServer,
+        regex,
         detail,
         limit,
-      });
+        offset,
+      };
+
+      const useHybrid = options.searchMode === "hybrid" || Boolean(options.hybridSearch?.embedder);
+      const output = useHybrid
+        ? (
+            await searchToolCatalogHybrid(tools, statuses, searchQuery, {
+              ...options.hybridSearch,
+              embedder: options.hybridSearch?.embedder ?? createEmbedderFromEnv(),
+            })
+          ).text
+        : searchToolCatalog(tools, statuses, searchQuery);
 
       return {
         content: [{ type: "text", text: output }],
@@ -196,9 +292,14 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
         },
       };
 
+      const extraBlocks = execRes.ok ? extractMultimodalContentBlocks(execRes.result) : [];
+
       return {
         isError: !execRes.ok,
-        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        content: [
+          { type: "text", text: JSON.stringify(payload, null, 2) },
+          ...extraBlocks,
+        ],
       };
     }
 

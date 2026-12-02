@@ -2,7 +2,16 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { UpstreamServerConfig } from "../types.js";
+
+export interface UpstreamToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
 
 export interface UpstreamToolInfo {
   server: string;
@@ -13,6 +22,7 @@ export interface UpstreamToolInfo {
   inputSchema: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   observedOutputShape?: string;
+  annotations?: UpstreamToolAnnotations;
 }
 
 export interface ServerConnectionStatus {
@@ -62,9 +72,14 @@ export function inferCompactTsShape(value: unknown, depth = 0): string {
 export interface UpstreamManagerOptions {
   connectTimeoutMs?: number;
   callTimeoutMs?: number;
+  connectRetryCooldownMs?: number;
+  onToolsChanged?: (server: string) => void;
 }
 
 function sanitizeBase(raw: string): string {
+  if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(raw)) {
+    return raw;
+  }
   let id = raw.replace(/[^a-zA-Z0-9_]/g, "_").replace(/_+/g, "_");
   if (!id) id = "_";
   if (/^[0-9]/.test(id)) {
@@ -83,6 +98,36 @@ function allocateUniqueIdentifier(raw: string, used: Set<string>): string {
   }
   used.add(candidate);
   return candidate;
+}
+
+/**
+ * Two-pass identifier allocation:
+ * Pass 1 reserves raw names that are already valid JS identifiers (and not reserved),
+ * so a literal name like `foo_bar_2` always keeps its own identifier instead of being
+ * shadowed by a suffixed collision from `foo.bar`.
+ * Pass 2 allocates sanitized (and suffixed if needed) identifiers for remaining names.
+ */
+function allocateUniqueIdentifiers(
+  rawNames: string[],
+  reserved: Iterable<string> = [],
+): Map<string, string> {
+  const used = new Set<string>(reserved);
+  const rawToJs = new Map<string, string>();
+
+  for (const raw of rawNames) {
+    if (sanitizeBase(raw) === raw && !used.has(raw)) {
+      used.add(raw);
+      rawToJs.set(raw, raw);
+    }
+  }
+
+  for (const raw of rawNames) {
+    if (!rawToJs.has(raw)) {
+      rawToJs.set(raw, allocateUniqueIdentifier(raw, used));
+    }
+  }
+
+  return rawToJs;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -104,6 +149,29 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
+function unwrapTextBlock(block: Record<string, unknown>): unknown {
+  const text = block.text as string;
+  const trimmed = text.trim();
+  let value: unknown = text;
+  if (
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]"))
+  ) {
+    try {
+      value = JSON.parse(trimmed);
+    } catch {
+      value = text;
+    }
+  }
+  if (block.annotations && typeof block.annotations === "object") {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return { ...(value as Record<string, unknown>), annotations: block.annotations };
+    }
+    return { text: value, annotations: block.annotations };
+  }
+  return value;
+}
+
 export function unwrapMcpResult(result: unknown): { parsed: unknown; isError: boolean; rawBytes: number } {
   const rawStr = JSON.stringify(result ?? null);
   const rawBytes = Buffer.byteLength(rawStr, "utf8");
@@ -114,6 +182,25 @@ export function unwrapMcpResult(result: unknown): { parsed: unknown; isError: bo
   const isError = res.isError === true;
 
   if (res.structuredContent !== undefined) {
+    const hasContent = Array.isArray(res.content) && res.content.length > 0;
+    if (hasContent) {
+      if (
+        res.structuredContent &&
+        typeof res.structuredContent === "object" &&
+        !Array.isArray(res.structuredContent)
+      ) {
+        return {
+          parsed: { ...(res.structuredContent as Record<string, unknown>), _content: res.content },
+          isError,
+          rawBytes,
+        };
+      }
+      return {
+        parsed: { structuredContent: res.structuredContent, content: res.content },
+        isError,
+        rawBytes,
+      };
+    }
     return { parsed: res.structuredContent, isError, rawBytes };
   }
 
@@ -125,18 +212,7 @@ export function unwrapMcpResult(result: unknown): { parsed: unknown; isError: bo
   if (content.length === 1 && content[0] && typeof content[0] === "object") {
     const block = content[0] as Record<string, unknown>;
     if (block.type === "text" && typeof block.text === "string") {
-      const trimmed = block.text.trim();
-      if (
-        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-        (trimmed.startsWith("[") && trimmed.endsWith("]"))
-      ) {
-        try {
-          return { parsed: JSON.parse(trimmed), isError, rawBytes };
-        } catch {
-          return { parsed: block.text, isError, rawBytes };
-        }
-      }
-      return { parsed: block.text, isError, rawBytes };
+      return { parsed: unwrapTextBlock(block), isError, rawBytes };
     }
   }
 
@@ -144,18 +220,7 @@ export function unwrapMcpResult(result: unknown): { parsed: unknown; isError: bo
     if (item && typeof item === "object") {
       const block = item as Record<string, unknown>;
       if (block.type === "text" && typeof block.text === "string") {
-        const trimmed = block.text.trim();
-        if (
-          (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-          (trimmed.startsWith("[") && trimmed.endsWith("]"))
-        ) {
-          try {
-            return JSON.parse(trimmed);
-          } catch {
-            return block.text;
-          }
-        }
-        return block.text;
+        return unwrapTextBlock(block);
       }
     }
     return item;
@@ -168,15 +233,21 @@ export class UpstreamManager {
   private readonly configs: Record<string, UpstreamServerConfig>;
   private readonly connectTimeoutMs: number;
   private readonly callTimeoutMs: number;
+  private readonly connectRetryCooldownMs: number;
+  private readonly onToolsChanged?: (server: string) => void;
 
   private readonly clients = new Map<string, Client>();
   private readonly connecting = new Map<string, Promise<Client>>();
+  private readonly refreshingTools = new Map<string, Promise<void>>();
+  private readonly failedConnectAt = new Map<string, number>();
   private readonly toolsByServer = new Map<string, UpstreamToolInfo[]>();
   private readonly statusByServer = new Map<string, ServerConnectionStatus>();
 
   private readonly serverJsToRaw = new Map<string, string>();
   private readonly serverRawToJs = new Map<string, string>();
   private readonly toolJsToRaw = new Map<string, Map<string, string>>();
+  private readonly resourceUriToServer = new Map<string, string>();
+  private readonly promptNameToServer = new Map<string, string>();
 
   constructor(
     configs: Record<string, UpstreamServerConfig>,
@@ -185,10 +256,12 @@ export class UpstreamManager {
     this.configs = configs;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
     this.callTimeoutMs = options.callTimeoutMs ?? 30_000;
+    this.connectRetryCooldownMs = options.connectRetryCooldownMs ?? 15_000;
+    this.onToolsChanged = options.onToolsChanged;
 
-    const usedServerIds = new Set<string>(["call"]);
+    const serverRawToJs = allocateUniqueIdentifiers(Object.keys(configs), ["call"]);
     for (const [serverName, cfg] of Object.entries(configs)) {
-      const jsName = allocateUniqueIdentifier(serverName, usedServerIds);
+      const jsName = serverRawToJs.get(serverName) ?? sanitizeBase(serverName);
       this.serverJsToRaw.set(jsName, serverName);
       this.serverRawToJs.set(serverName, jsName);
       this.statusByServer.set(serverName, {
@@ -211,6 +284,10 @@ export class UpstreamManager {
   }
 
   resolveToolName(rawServer: string, toolOrJs: string): string {
+    const tools = this.toolsByServer.get(rawServer);
+    if (tools?.some((t) => t.name === toolOrJs)) {
+      return toolOrJs;
+    }
     const map = this.toolJsToRaw.get(rawServer);
     if (!map) return toolOrJs;
     return map.get(toolOrJs) ?? toolOrJs;
@@ -218,6 +295,61 @@ export class UpstreamManager {
 
   getServerStatuses(): ServerConnectionStatus[] {
     return Array.from(this.statusByServer.values());
+  }
+
+  private isInConnectCooldown(rawServer: string): boolean {
+    const failedAt = this.failedConnectAt.get(rawServer);
+    if (failedAt === undefined) return false;
+    return Date.now() - failedAt < this.connectRetryCooldownMs;
+  }
+
+  private async refreshServerTools(rawServer: string, client: Client): Promise<void> {
+    const cfg = this.configs[rawServer];
+    const jsServer = this.serverRawToJs.get(rawServer) ?? sanitizeBase(rawServer);
+    const listRes = await withTimeout(
+      client.listTools(),
+      this.connectTimeoutMs,
+      `Listing tools from MCP "${rawServer}"`,
+    );
+
+    const rawTools = listRes.tools ?? [];
+    const rawToJs = allocateUniqueIdentifiers(rawTools.map((t) => t.name));
+    const toolMap = new Map<string, string>();
+    const prevByName = new Map(
+      (this.toolsByServer.get(rawServer) ?? []).map((t) => [t.name, t]),
+    );
+
+    const tools: UpstreamToolInfo[] = rawTools.map((t) => {
+      const jsTool = rawToJs.get(t.name) ?? sanitizeBase(t.name);
+      toolMap.set(jsTool, t.name);
+      const maybeOutput = (t as { outputSchema?: Record<string, unknown> }).outputSchema;
+      const maybeAnnotations = (t as { annotations?: UpstreamToolAnnotations }).annotations;
+      const prev = prevByName.get(t.name);
+      return {
+        server: rawServer,
+        jsServer,
+        name: t.name,
+        jsName: jsTool,
+        description: t.description ?? "",
+        inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: "object" },
+        ...(maybeOutput ? { outputSchema: maybeOutput } : {}),
+        ...(prev?.observedOutputShape ? { observedOutputShape: prev.observedOutputShape } : {}),
+        ...(maybeAnnotations ? { annotations: maybeAnnotations } : {}),
+      };
+    });
+
+    this.toolsByServer.set(rawServer, tools);
+    this.toolJsToRaw.set(rawServer, toolMap);
+    if (cfg) {
+      this.statusByServer.set(rawServer, {
+        name: rawServer,
+        jsName: jsServer,
+        transport: cfg.transport,
+        status: "connected",
+        toolCount: tools.length,
+      });
+    }
+    this.onToolsChanged?.(rawServer);
   }
 
   async ensureConnected(serverName: string): Promise<Client> {
@@ -276,48 +408,48 @@ export class UpstreamManager {
         });
       }
 
+      client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+        if (this.clients.get(rawServer) !== client) return;
+        const refreshPromise = this.refreshServerTools(rawServer, client)
+          .catch(() => {
+            // ignore background refresh error
+          })
+          .finally(() => {
+            if (this.refreshingTools.get(rawServer) === refreshPromise) {
+              this.refreshingTools.delete(rawServer);
+            }
+          });
+        this.refreshingTools.set(rawServer, refreshPromise);
+      });
+
+      client.onclose = () => {
+        if (this.clients.get(rawServer) === client) {
+          this.clients.delete(rawServer);
+          this.failedConnectAt.delete(rawServer);
+          const cur = this.statusByServer.get(rawServer);
+          if (cur) {
+            this.statusByServer.set(rawServer, {
+              ...cur,
+              status: "idle",
+            });
+          }
+        }
+      };
+
       await withTimeout(
         client.connect(transport),
         this.connectTimeoutMs,
         `Connecting to MCP "${rawServer}"`,
       );
 
-      const listRes = await withTimeout(
-        client.listTools(),
-        this.connectTimeoutMs,
-        `Listing tools from MCP "${rawServer}"`,
-      );
-
-      const usedToolIds = new Set<string>();
-      const toolMap = new Map<string, string>();
-      const tools: UpstreamToolInfo[] = (listRes.tools ?? []).map((t) => {
-        const jsTool = allocateUniqueIdentifier(t.name, usedToolIds);
-        toolMap.set(jsTool, t.name);
-        const maybeOutput = (t as { outputSchema?: Record<string, unknown> }).outputSchema;
-        return {
-          server: rawServer,
-          jsServer,
-          name: t.name,
-          jsName: jsTool,
-          description: t.description ?? "",
-          inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: "object" },
-          ...(maybeOutput ? { outputSchema: maybeOutput } : {}),
-        };
-      });
-
       this.clients.set(rawServer, client);
-      this.toolsByServer.set(rawServer, tools);
-      this.toolJsToRaw.set(rawServer, toolMap);
-      this.statusByServer.set(rawServer, {
-        name: rawServer,
-        jsName: jsServer,
-        transport: cfg.transport,
-        status: "connected",
-        toolCount: tools.length,
-      });
+      this.failedConnectAt.delete(rawServer);
+      await this.refreshServerTools(rawServer, client);
 
       return client;
     } catch (err) {
+      this.clients.delete(rawServer);
+      this.failedConnectAt.set(rawServer, Date.now());
       const message = err instanceof Error ? err.message : String(err);
       this.statusByServer.set(rawServer, {
         name: rawServer,
@@ -347,7 +479,16 @@ export class UpstreamManager {
     await Promise.allSettled(
       serverNames.map(async (name) => {
         if (!(name in this.configs)) return;
+        // Skip servers that recently failed to connect during bulk discovery so a
+        // hanging/unreachable server does not stall every subsequent search/execute.
+        if (!targetServer && !this.clients.has(name) && this.isInConnectCooldown(name)) {
+          return;
+        }
         await this.ensureConnected(name);
+        const pendingRefresh = this.refreshingTools.get(name);
+        if (pendingRefresh) {
+          await pendingRefresh;
+        }
       }),
     );
 
@@ -363,15 +504,28 @@ export class UpstreamManager {
     };
   }
 
-  async getConnectedBindings(): Promise<Array<{ jsServer: string; rawServer: string; jsTools: string[] }>> {
+  async getConnectedBindings(): Promise<
+    Array<{
+      jsServer: string;
+      rawServer: string;
+      jsTools: string[];
+      tools: Array<{ jsName: string; rawName: string }>;
+    }>
+  > {
     await this.discoverAllTools();
-    const out: Array<{ jsServer: string; rawServer: string; jsTools: string[] }> = [];
+    const out: Array<{
+      jsServer: string;
+      rawServer: string;
+      jsTools: string[];
+      tools: Array<{ jsName: string; rawName: string }>;
+    }> = [];
     for (const [rawServer, jsServer] of this.serverRawToJs.entries()) {
       const tools = this.toolsByServer.get(rawServer) ?? [];
       out.push({
         jsServer,
         rawServer,
         jsTools: tools.map((t) => t.jsName),
+        tools: tools.map((t) => ({ jsName: t.jsName, rawName: t.name })),
       });
     }
     return out;
@@ -396,19 +550,119 @@ export class UpstreamManager {
     );
 
     const { parsed, isError, rawBytes } = unwrapMcpResult(raw);
-    if (isError) {
-      const errMsg = typeof parsed === "string" ? parsed : JSON.stringify(parsed);
-      throw new Error(`MCP tool ${rawServer}.${rawTool} returned error: ${errMsg}`);
+    const resultValue = isError
+      ? parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? { isError: true, ...(parsed as Record<string, unknown>) }
+        : { isError: true, error: parsed }
+      : parsed;
+
+    const responseShape = inferCompactTsShape(resultValue, 0);
+    if (!isError) {
+      const serverTools = this.toolsByServer.get(rawServer);
+      const toolEntry = serverTools?.find((t) => t.name === rawTool);
+      if (toolEntry && !toolEntry.observedOutputShape) {
+        toolEntry.observedOutputShape = responseShape;
+      }
     }
 
-    const responseShape = inferCompactTsShape(parsed, 0);
-    const serverTools = this.toolsByServer.get(rawServer);
-    const toolEntry = serverTools?.find((t) => t.name === rawTool);
-    if (toolEntry && !toolEntry.observedOutputShape) {
-      toolEntry.observedOutputShape = responseShape;
-    }
+    return { raw, parsed: resultValue, rawBytes, isError, responseShape };
+  }
 
-    return { raw, parsed, rawBytes, isError, responseShape };
+  async listAllResources(): Promise<Array<Record<string, unknown>>> {
+    await this.discoverAllTools();
+    const allResources: Array<Record<string, unknown>> = [];
+    const entries = Array.from(this.clients.entries());
+
+    await Promise.allSettled(
+      entries.map(async ([rawServer, client]) => {
+        const caps = client.getServerCapabilities();
+        if (!caps?.resources) return;
+        try {
+          const res = await withTimeout(
+            client.listResources(),
+            this.callTimeoutMs,
+            `Listing resources from MCP "${rawServer}"`,
+          );
+          for (const r of res.resources ?? []) {
+            if (!this.resourceUriToServer.has(r.uri)) {
+              this.resourceUriToServer.set(r.uri, rawServer);
+            }
+            allResources.push(r as Record<string, unknown>);
+          }
+        } catch {
+          // ignore servers that do not implement resources/list
+        }
+      }),
+    );
+
+    return allResources;
+  }
+
+  async readResource(uri: string): Promise<Awaited<ReturnType<Client["readResource"]>>> {
+    let rawServer = this.resourceUriToServer.get(uri);
+    if (!rawServer) {
+      await this.listAllResources();
+      rawServer = this.resourceUriToServer.get(uri);
+    }
+    if (!rawServer) {
+      throw new Error(`Resource not found: ${uri}`);
+    }
+    const client = await this.ensureConnected(rawServer);
+    return withTimeout(
+      client.readResource({ uri }),
+      this.callTimeoutMs,
+      `Reading resource ${uri} from MCP "${rawServer}"`,
+    );
+  }
+
+  async listAllPrompts(): Promise<Array<Record<string, unknown>>> {
+    await this.discoverAllTools();
+    const allPrompts: Array<Record<string, unknown>> = [];
+    const entries = Array.from(this.clients.entries());
+
+    await Promise.allSettled(
+      entries.map(async ([rawServer, client]) => {
+        const caps = client.getServerCapabilities();
+        if (!caps?.prompts) return;
+        try {
+          const res = await withTimeout(
+            client.listPrompts(),
+            this.callTimeoutMs,
+            `Listing prompts from MCP "${rawServer}"`,
+          );
+          for (const p of res.prompts ?? []) {
+            if (!this.promptNameToServer.has(p.name)) {
+              this.promptNameToServer.set(p.name, rawServer);
+            }
+            allPrompts.push(p as Record<string, unknown>);
+          }
+        } catch {
+          // ignore servers that do not implement prompts/list
+        }
+      }),
+    );
+
+    return allPrompts;
+  }
+
+  async getPrompt(
+    name: string,
+    args?: Record<string, string>,
+  ): Promise<Awaited<ReturnType<Client["getPrompt"]>>> {
+    let rawServer = this.promptNameToServer.get(name);
+    if (!rawServer) {
+      await this.listAllPrompts();
+      rawServer = this.promptNameToServer.get(name);
+    }
+    if (!rawServer) {
+      throw new Error(`Prompt not found: ${name}`);
+    }
+    const client = await this.ensureConnected(rawServer);
+    return withTimeout(
+      client.getPrompt({ name, arguments: args }),
+      this.callTimeoutMs,
+      `Getting prompt ${name} from MCP "${rawServer}"`,
+    );
   }
 
   getCatalogOverview(): string {

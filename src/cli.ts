@@ -80,7 +80,9 @@ async function main(): Promise<void> {
       process.stderr.write("smode serve requires --registry <path>\n");
       process.exit(1);
     }
-    await runStdioSmodeServer({ registryPath });
+    const modeRaw = (getFlagValue(args, "--search-mode") ?? process.env.SMODE_SEARCH_MODE ?? "lexical").toLowerCase();
+    const searchMode = modeRaw === "hybrid" ? "hybrid" : "lexical";
+    await runStdioSmodeServer({ registryPath, searchMode });
     return;
   }
 

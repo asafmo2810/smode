@@ -56,7 +56,11 @@ function stripTsIfNeeded(code: string): string {
   try {
     return stripTypeScriptTypes(code, { mode: "strip" });
   } catch {
-    return code;
+    try {
+      return stripTypeScriptTypes(code, { mode: "transform" });
+    } catch {
+      return code;
+    }
   }
 }
 
@@ -97,7 +101,7 @@ export async function executeInSandbox(
   const memoryLimitBytes = options.memoryLimitBytes ?? 32 * 1024 * 1024;
   const maxStackSizeBytes = options.maxStackSizeBytes ?? 1024 * 1024;
   const maxToolCalls = options.maxToolCalls ?? 50;
-  const maxOutputBytes = options.maxOutputBytes ?? 64 * 1024;
+  const maxOutputBytes = options.maxOutputBytes ?? 256 * 1024;
 
   const logs: string[] = [];
   let totalLogBytes = 0;
@@ -142,10 +146,33 @@ export async function executeInSandbox(
 
   const vm = runtime.newContext();
   const pendingPromises = new Set<QuickJSDeferredPromise>();
+  const activeTimers = new Map<number, { timer: NodeJS.Timeout; handles: QuickJSHandle[] }>();
+  let nextTimerId = 1;
+
+  const rejectPromiseImmediate = (message: string): QuickJSHandle => {
+    const promise = vm.newPromise();
+    pendingPromises.add(promise);
+    promise.settled.then(() => {
+      pendingPromises.delete(promise);
+    });
+    const errH = vm.newError(message);
+    promise.reject(errH);
+    errH.dispose();
+    promise.settled.then(() => {
+      if (!disposed && !timedOut) runtime.executePendingJobs();
+    });
+    return promise.handle;
+  };
 
   const appendLog = (prefix: string, argHandles: QuickJSHandle[]) => {
     if (totalLogBytes >= maxOutputBytes) return;
-    const parts = argHandles.map((h) => formatLogArg(vm.dump(h)));
+    const parts = argHandles.map((h) => {
+      try {
+        return formatLogArg(vm.dump(h));
+      } catch {
+        return "[Unserializable]";
+      }
+    });
     const line = prefix ? `${prefix}: ${parts.join(" ")}` : parts.join(" ");
     const lineBytes = Buffer.byteLength(line, "utf8");
     if (totalLogBytes + lineBytes > maxOutputBytes) {
@@ -197,7 +224,7 @@ export async function executeInSandbox(
           server: serverName,
           tool: toolName,
           args,
-          ok: true,
+          ok: !res.isError,
           durationMs: Math.round(dur * 100) / 100,
         });
         if (disposed || timedOut) return;
@@ -258,37 +285,253 @@ export async function executeInSandbox(
     errorFn.dispose();
     consoleObj.dispose();
 
+    // 1b. Setup safe web utilities (`atob`, `btoa`, `setTimeout`, `clearTimeout`, `URL`, `URLSearchParams`)
+    const atobFn = vm.newFunction("atob", (strH) => {
+      const input = String(strH ? vm.dump(strH) : "");
+      return vm.newString(Buffer.from(input, "base64").toString("binary"));
+    });
+    vm.setProp(vm.global, "atob", atobFn);
+    atobFn.dispose();
+
+    const btoaFn = vm.newFunction("btoa", (strH) => {
+      const input = String(strH ? vm.dump(strH) : "");
+      return vm.newString(Buffer.from(input, "binary").toString("base64"));
+    });
+    vm.setProp(vm.global, "btoa", btoaFn);
+    btoaFn.dispose();
+
+    const setTimeoutFn = vm.newFunction("setTimeout", (fnH, delayH, ...cbArgs) => {
+      if (!fnH || vm.typeof(fnH) !== "function") {
+        return vm.newNumber(0);
+      }
+      const rawDelay = delayH ? Number(vm.dump(delayH)) : 0;
+      const clampedDelay = Math.max(0, Math.min(Number.isFinite(rawDelay) ? rawDelay : 0, timeoutMs));
+      const id = nextTimerId++;
+      const dupFn = fnH.dup();
+      const dupArgs = cbArgs.map((a) => a.dup());
+      const handles = [dupFn, ...dupArgs];
+
+      const timer = setTimeout(() => {
+        activeTimers.delete(id);
+        if (disposed || timedOut) {
+          for (const h of handles) {
+            if (h.alive) h.dispose();
+          }
+          return;
+        }
+        try {
+          const callRes = vm.callFunction(dupFn, vm.undefined, ...dupArgs);
+          if (callRes.error) {
+            callRes.error.dispose();
+          } else {
+            callRes.value.dispose();
+          }
+        } finally {
+          for (const h of handles) {
+            if (h.alive) h.dispose();
+          }
+        }
+        if (!disposed && !timedOut) {
+          runtime.executePendingJobs();
+        }
+      }, clampedDelay);
+
+      activeTimers.set(id, { timer, handles });
+      return vm.newNumber(id);
+    });
+    vm.setProp(vm.global, "setTimeout", setTimeoutFn);
+    setTimeoutFn.dispose();
+
+    const clearTimeoutFn = vm.newFunction("clearTimeout", (idH) => {
+      const id = idH ? Number(vm.dump(idH)) : 0;
+      const entry = activeTimers.get(id);
+      if (entry) {
+        clearTimeout(entry.timer);
+        for (const h of entry.handles) {
+          if (h.alive) h.dispose();
+        }
+        activeTimers.delete(id);
+      }
+      return vm.undefined;
+    });
+    vm.setProp(vm.global, "clearTimeout", clearTimeoutFn);
+    clearTimeoutFn.dispose();
+
+    const parseUrlHostFn = vm.newFunction("__parseUrlHost", (inputH, baseH) => {
+      const input = String(inputH ? vm.dump(inputH) : "");
+      const baseVal = baseH ? vm.dump(baseH) : undefined;
+      const u = baseVal !== undefined ? new URL(input, String(baseVal)) : new URL(input);
+      return marshalJsonIntoVm(vm, {
+        href: u.href,
+        origin: u.origin,
+        protocol: u.protocol,
+        username: u.username,
+        password: u.password,
+        host: u.host,
+        hostname: u.hostname,
+        port: u.port,
+        pathname: u.pathname,
+        search: u.search,
+        hash: u.hash,
+      });
+    });
+    const urlShimRes = vm.evalCode(
+      `(function(parseUrlHost) {
+        class URLSearchParams {
+          constructor(init) {
+            this._entries = [];
+            if (typeof init === "string") {
+              const s = init.startsWith("?") ? init.slice(1) : init;
+              if (s) {
+                for (const part of s.split("&")) {
+                  const idx = part.indexOf("=");
+                  const k = idx === -1 ? part : part.slice(0, idx);
+                  const v = idx === -1 ? "" : part.slice(idx + 1);
+                  this._entries.push([
+                    decodeURIComponent(k.replace(/\\+/g, " ")),
+                    decodeURIComponent(v.replace(/\\+/g, " ")),
+                  ]);
+                }
+              }
+            } else if (Array.isArray(init)) {
+              for (const [k, v] of init) this._entries.push([String(k), String(v)]);
+            } else if (init && typeof init === "object") {
+              for (const [k, v] of Object.entries(init)) this._entries.push([String(k), String(v)]);
+            }
+          }
+          get(name) { const e = this._entries.find(([k]) => k === String(name)); return e ? e[1] : null; }
+          getAll(name) { return this._entries.filter(([k]) => k === String(name)).map(([, v]) => v); }
+          has(name) { return this._entries.some(([k]) => k === String(name)); }
+          set(name, value) {
+            const k = String(name), v = String(value);
+            let found = false;
+            this._entries = this._entries.filter(([ek]) => {
+              if (ek === k) { if (!found) { found = true; return true; } return false; }
+              return true;
+            });
+            if (found) { const e = this._entries.find(([ek]) => ek === k); if (e) e[1] = v; }
+            else this._entries.push([k, v]);
+          }
+          append(name, value) { this._entries.push([String(name), String(value)]); }
+          delete(name) { this._entries = this._entries.filter(([k]) => k !== String(name)); }
+          entries() { return this._entries[Symbol.iterator](); }
+          keys() { return this._entries.map(([k]) => k)[Symbol.iterator](); }
+          values() { return this._entries.map(([, v]) => v)[Symbol.iterator](); }
+          [Symbol.iterator]() { return this.entries(); }
+          toString() {
+            return this._entries.map(([k, v]) => encodeURIComponent(k) + "=" + encodeURIComponent(v)).join("&");
+          }
+        }
+        class URL {
+          constructor(input, base) {
+            const parsed = parseUrlHost(String(input), base === undefined ? undefined : String(base));
+            this.href = parsed.href;
+            this.origin = parsed.origin;
+            this.protocol = parsed.protocol;
+            this.username = parsed.username;
+            this.password = parsed.password;
+            this.host = parsed.host;
+            this.hostname = parsed.hostname;
+            this.port = parsed.port;
+            this.pathname = parsed.pathname;
+            this.search = parsed.search;
+            this.hash = parsed.hash;
+            this.searchParams = new URLSearchParams(parsed.search);
+          }
+          toString() { return this.href; }
+          toJSON() { return this.href; }
+        }
+        globalThis.URL = URL;
+        globalThis.URLSearchParams = URLSearchParams;
+      })`,
+      "url-shim.js",
+    );
+    if (!urlShimRes.error) {
+      const initRes = vm.callFunction(urlShimRes.value, vm.undefined, parseUrlHostFn);
+      if (initRes.error) initRes.error.dispose();
+      else initRes.value.dispose();
+      urlShimRes.value.dispose();
+    } else {
+      urlShimRes.error.dispose();
+    }
+    parseUrlHostFn.dispose();
+
     // 2. Setup `mcp` global namespace: `mcp.<server>.<tool>(args)` and `mcp.call(server, tool, args)`
     const mcpObj = vm.newObject();
 
-    const genericCallFn = vm.newFunction("call", (srvH, toolH, argsH) => {
-      const serverName = String(vm.dump(srvH));
-      const toolName = String(vm.dump(toolH));
-      const rawArgs = argsH ? vm.dump(argsH) : {};
-      const argsObj =
-        rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
-          ? (rawArgs as Record<string, unknown>)
-          : {};
-      return invokeUpstream(serverName, toolName, argsObj);
+    const extractToolArgs = (
+      fnArgs: QuickJSHandle[],
+      label: string,
+    ): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } => {
+      if (fnArgs.length > 1) {
+        return {
+          ok: false,
+          error: `Invalid arguments for ${label}: expected a single arguments object, received ${fnArgs.length} positional arguments.`,
+        };
+      }
+      if (fnArgs.length === 0) {
+        return { ok: true, args: {} };
+      }
+      let rawArgs: unknown;
+      try {
+        rawArgs = vm.dump(fnArgs[0]);
+      } catch (err) {
+        return {
+          ok: false,
+          error: `Invalid arguments for ${label}: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+      if (rawArgs === undefined) {
+        return { ok: true, args: {} };
+      }
+      if (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+        const receivedType = rawArgs === null ? "null" : Array.isArray(rawArgs) ? "array" : typeof rawArgs;
+        return {
+          ok: false,
+          error: `Invalid arguments for ${label}: expected a plain object, received ${receivedType}.`,
+        };
+      }
+      return { ok: true, args: rawArgs as Record<string, unknown> };
+    };
+
+    const genericCallFn = vm.newFunction("call", (srvH, toolH, ...rest) => {
+      const serverName = String(srvH ? vm.dump(srvH) : "");
+      const toolName = String(toolH ? vm.dump(toolH) : "");
+      const parsed = extractToolArgs(rest, `mcp.call(${serverName}, ${toolName})`);
+      if (!parsed.ok) {
+        return rejectPromiseImmediate(parsed.error);
+      }
+      return invokeUpstream(serverName, toolName, parsed.args);
     });
-    vm.setProp(mcpObj, "call", genericCallFn);
+    vm.defineProp(mcpObj, "call", {
+      value: genericCallFn,
+      enumerable: true,
+      configurable: true,
+    });
     genericCallFn.dispose();
 
     for (const binding of bindings) {
       const srvObj = vm.newObject();
-      for (const jsTool of binding.jsTools) {
-        const toolFn = vm.newFunction(jsTool, (argsH) => {
-          const rawArgs = argsH ? vm.dump(argsH) : {};
-          const argsObj =
-            rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
-              ? (rawArgs as Record<string, unknown>)
-              : {};
-          return invokeUpstream(binding.rawServer, jsTool, argsObj);
+      for (const tool of binding.tools) {
+        const toolFn = vm.newFunction(tool.jsName, (...fnArgs) => {
+          const parsed = extractToolArgs(fnArgs, `mcp.${binding.jsServer}.${tool.jsName}`);
+          if (!parsed.ok) {
+            return rejectPromiseImmediate(parsed.error);
+          }
+          return invokeUpstream(binding.rawServer, tool.rawName, parsed.args);
         });
-        vm.setProp(srvObj, jsTool, toolFn);
+        vm.defineProp(srvObj, tool.jsName, {
+          value: toolFn,
+          enumerable: true,
+          configurable: true,
+        });
         toolFn.dispose();
       }
-      vm.setProp(mcpObj, binding.jsServer, srvObj);
+      vm.defineProp(mcpObj, binding.jsServer, {
+        value: srvObj,
+        enumerable: true,
+        configurable: true,
+      });
       srvObj.dispose();
     }
 
@@ -363,8 +606,53 @@ export async function executeInSandbox(
       };
     }
 
-    const rawResult = vm.dump(settledOrTimeout.value);
-    settledOrTimeout.value.dispose();
+    let rawResult: unknown;
+    let serialized: string;
+    try {
+      if (vm.typeof(settledOrTimeout.value) === "undefined") {
+        rawResult = undefined;
+        serialized = "null";
+      } else {
+        const jsonGlobal = vm.getProp(vm.global, "JSON");
+        const stringifyFn = vm.getProp(jsonGlobal, "stringify");
+        const stringifyRes = vm.callFunction(stringifyFn, jsonGlobal, settledOrTimeout.value);
+        stringifyFn.dispose();
+        jsonGlobal.dispose();
+        if (stringifyRes.error) {
+          const errVal = vm.dump(stringifyRes.error);
+          stringifyRes.error.dispose();
+          const msg =
+            errVal && typeof errVal === "object" && "message" in errVal
+              ? String((errVal as { message: unknown }).message)
+              : String(errVal);
+          return {
+            ok: false,
+            logs,
+            error: `Result is not JSON-serializable: ${msg}`,
+            metrics: buildMetrics(0),
+          };
+        }
+        if (vm.typeof(stringifyRes.value) === "undefined") {
+          stringifyRes.value.dispose();
+          rawResult = undefined;
+          serialized = "null";
+        } else {
+          serialized = vm.getString(stringifyRes.value);
+          stringifyRes.value.dispose();
+          rawResult = JSON.parse(serialized);
+        }
+      }
+    } catch (serializeErr) {
+      const msg = serializeErr instanceof Error ? serializeErr.message : String(serializeErr);
+      return {
+        ok: false,
+        logs,
+        error: `Result is not JSON-serializable: ${msg}`,
+        metrics: buildMetrics(0),
+      };
+    } finally {
+      settledOrTimeout.value.dispose();
+    }
 
     if (timedOut) {
       return {
@@ -377,7 +665,6 @@ export async function executeInSandbox(
 
     let result = rawResult;
     let truncated = false;
-    const serialized = JSON.stringify(rawResult ?? null) ?? "null";
     let outputBytes = Buffer.byteLength(serialized, "utf8");
 
     if (outputBytes > maxOutputBytes) {
@@ -397,6 +684,13 @@ export async function executeInSandbox(
     };
   } finally {
     disposed = true;
+    for (const { timer, handles } of activeTimers.values()) {
+      clearTimeout(timer);
+      for (const h of handles) {
+        if (h.alive) h.dispose();
+      }
+    }
+    activeTimers.clear();
     for (const p of pendingPromises) {
       if (p.alive) p.dispose();
     }
