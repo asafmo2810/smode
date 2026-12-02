@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,7 @@ import {
   TaskModeRun,
 } from "./metrics.js";
 import { createMockToolCatalog } from "./mock-mcp-server.js";
+import { REAL_WORLD_STACK } from "./real-world-stack.js";
 import { validateToolCall } from "./schema-validator.js";
 import { BENCH_TASKS, BenchTask } from "./tasks.js";
 
@@ -66,61 +67,66 @@ function getCliPath(): string {
   return path.join(getDistRoot(), "cli.js");
 }
 
-async function connectNativeMockClient(toolCount: number): Promise<Client> {
-  const client = new Client({ name: "bench-native", version: "0.1.0" }, { capabilities: {} });
+async function connectBenchmarkClient(name: string, args: string[]): Promise<Client> {
+  const client = new Client({ name, version: "0.1.0" }, { capabilities: {} });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [getMockServerPath(), "--tool-count", String(toolCount)],
+    args,
     stderr: "pipe",
   });
-  await client.connect(transport);
+  try {
+    await client.connect(transport);
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
   return client;
 }
 
-async function connectSmodeMockClient(toolCount: number): Promise<{
+async function connectSmodeBenchClient(upstreams: Record<string, string[]>): Promise<{
   client: Client;
   cleanup: () => Promise<void>;
 }> {
-  const tmpDir = path.join(os.tmpdir(), "smode-bench-tmp");
-  await mkdir(tmpDir, { recursive: true });
-  const regPath = path.join(tmpDir, `bench-registry-${toolCount}-${Date.now()}.json`);
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "smode-bench-"));
+  const regPath = path.join(tmpDir, "registry.json");
   const registry = {
     version: 1,
     scope: "project",
     updatedAt: new Date().toISOString(),
-    servers: {
-      mock: {
-        name: "mock",
+    servers: Object.fromEntries(Object.entries(upstreams).map(([name, args]) => [
+      name, {
+        name,
         config: {
           transport: "stdio",
           command: process.execPath,
-          args: [getMockServerPath(), "--tool-count", String(toolCount)],
+          args,
         },
         sourceClient: "claude",
         sourcePath: "bench",
         sourceKey: "mcpServers",
         addedAt: new Date().toISOString(),
       },
-    },
+    ])),
     backups: [],
   };
-  await writeFile(regPath, JSON.stringify(registry, null, 2), "utf8");
-
-  const client = new Client({ name: "bench-smode", version: "0.1.0" }, { capabilities: {} });
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [getCliPath(), "serve", "--registry", regPath],
-    stderr: "pipe",
-  });
-  await client.connect(transport);
-
-  return {
-    client,
-    cleanup: async () => {
-      await client.close();
-      await rm(regPath, { force: true });
-    },
-  };
+  const removeRegistry = () => rm(tmpDir, { recursive: true, force: true });
+  try {
+    await writeFile(regPath, JSON.stringify(registry), "utf8");
+    const client = await connectBenchmarkClient("bench-smode", [getCliPath(), "serve", "--registry", regPath]);
+    return {
+      client,
+      cleanup: async () => {
+        try {
+          await client.close();
+        } finally {
+          await removeRegistry();
+        }
+      },
+    };
+  } catch (error) {
+    await removeRegistry();
+    throw error;
+  }
 }
 
 function buildToolSchemaMap(
@@ -902,12 +908,14 @@ export async function runBenchmark(opts: RunBenchmarkOptions): Promise<{
   const scalability: ScalabilityPoint[] = [];
 
   for (const toolCount of scales) {
-    const nativeClient = await connectNativeMockClient(toolCount);
-    const smodeConn = await connectSmodeMockClient(toolCount);
-
+    const args = [getMockServerPath(), "--tool-count", String(toolCount)];
+    const nativeClient = await connectBenchmarkClient("bench-native", args);
+    let smodeConn: Awaited<ReturnType<typeof connectSmodeBenchClient>> | undefined;
     try {
+      smodeConn = await connectSmodeBenchClient({ mock: args });
       const nativeList = await nativeClient.listTools();
       const smodeList = await smodeConn.client.listTools();
+      const smodeClient = smodeConn.client;
       const nativeSchemaJson = JSON.stringify(nativeList.tools);
       const smodeSchemaJson = JSON.stringify(smodeList.tools);
       const upstreamSchemaMap = buildToolSchemaMap(nativeList.tools as McpToolDef[]);
@@ -946,7 +954,7 @@ export async function runBenchmark(opts: RunBenchmarkOptions): Promise<{
         for (const modelName of modelList) {
           for (const task of tasksForScale) {
             const safeRunLive = async (mode: "native" | "smode"): Promise<TaskModeRun> => {
-              const client = mode === "native" ? nativeClient : smodeConn.client;
+                  const client = mode === "native" ? nativeClient : smodeClient;
               const exposed = (mode === "native" ? nativeList.tools : smodeList.tools) as McpToolDef[];
               try {
                 return await runLiveTask(
@@ -1035,8 +1043,7 @@ export async function runBenchmark(opts: RunBenchmarkOptions): Promise<{
         smodeCostUsd: avg(validScaleSmode.map((r) => r.estimatedCostUsd)),
       });
     } finally {
-      await nativeClient.close();
-      await smodeConn.cleanup();
+      await Promise.all([nativeClient.close(), smodeConn?.cleanup()]);
     }
   }
 
@@ -1058,4 +1065,73 @@ export async function runBenchmark(opts: RunBenchmarkOptions): Promise<{
   await writeFile(mdPath, formatBenchmarkMarkdown(report), "utf8");
 
   return { report, jsonPath, mdPath };
+}
+
+export async function runRealWorldStackBenchmark(outDir = path.join(process.cwd(), "benchmarks", "results")) {
+  const entries = Object.entries(REAL_WORLD_STACK);
+  const upstreams = Object.fromEntries(entries.map(([name]) => [
+    name, [getMockServerPath(), "--stack-server", name],
+  ]));
+  const measure = (result: Awaited<ReturnType<Client["listTools"]>>) => {
+    const json = JSON.stringify(result);
+    return { tools: result.tools.length, bytes: Buffer.byteLength(json), estimatedTokens: estimateTokens(json) };
+  };
+
+  const nativeServers = await Promise.all(entries.map(async ([name, expected]) => {
+    const client = await connectBenchmarkClient(`bench-${name}`, upstreams[name]);
+    try {
+      const result = await client.listTools();
+      if (result.tools.length !== expected.length) {
+        throw new Error(`${name} returned ${result.tools.length} tools, expected ${expected.length}.`);
+      }
+      return { name, ...measure(result) };
+    } finally {
+      await client.close();
+    }
+  }));
+
+  const smodeConnection = await connectSmodeBenchClient(upstreams);
+  let smode: ReturnType<typeof measure>;
+  try {
+    const result = await smodeConnection.client.listTools();
+    const summary = result.tools.find((tool) => tool.name === "search")?.description ?? "";
+    if (result.tools.length !== 2 || !entries.every(([name, tools]) => summary.includes(`${name} (${tools.length} tools)`))) {
+      throw new Error("smode did not return both tools and the complete five-server capability summary.");
+    }
+    smode = measure(result);
+  } finally {
+    await smodeConnection.cleanup();
+  }
+
+  const native = {
+    tools: nativeServers.reduce((total, server) => total + server.tools, 0),
+    bytes: nativeServers.reduce((total, server) => total + server.bytes, 0),
+    estimatedTokens: nativeServers.reduce((total, server) => total + server.estimatedTokens, 0),
+  };
+  const byteReductionPct = 100 * (1 - smode.bytes / native.bytes);
+  const report = { preset: "real-world", nativeServers, native, smode, byteReductionPct };
+  const line = (name: string, totals: typeof native) =>
+    `| ${name} | ${totals.tools} | ${totals.bytes} | ${totals.estimatedTokens} |`;
+  const markdown = [
+    "# Five-server MCP schema benchmark",
+    "",
+    "Each measurement uses the compact JSON body returned by a local MCP `tools/list` request. Token counts are estimates.",
+    "",
+    "| Server | Tools | JSON bytes | Estimated tokens |",
+    "| --- | ---: | ---: | ---: |",
+    ...nativeServers.map((server) => line(server.name, server)),
+    line("Native total", native),
+    line("smode", smode),
+    "",
+    `smode reduced the combined schema payload by **${byteReductionPct.toFixed(1)}%**.`,
+    "",
+  ].join("\n");
+
+  await mkdir(outDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const jsonPath = path.join(outDir, `bench-real-world-${stamp}.json`);
+  const mdPath = path.join(outDir, `bench-real-world-${stamp}.md`);
+  await writeFile(jsonPath, JSON.stringify(report, null, 2) + "\n", "utf8");
+  await writeFile(mdPath, markdown, "utf8");
+  return { report, markdown, jsonPath, mdPath };
 }

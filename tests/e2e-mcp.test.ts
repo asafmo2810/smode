@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it } from "vitest";
@@ -44,6 +44,14 @@ describe("smode stdio MCP server end-to-end", () => {
             sourceKey: "mcpServers",
             addedAt: new Date().toISOString(),
           },
+          other: {
+            name: "other",
+            config: { transport: "stdio", command: process.execPath, args: [mockServerPath] },
+            sourceClient: "cursor",
+            sourcePath: ".cursor/mcp.json",
+            sourceKey: "mcpServers",
+            addedAt: new Date().toISOString(),
+          },
         },
         backups: [],
       }),
@@ -52,7 +60,7 @@ describe("smode stdio MCP server end-to-end", () => {
     const client = new Client({ name: "e2e-test-client", version: "0.1.0" }, { capabilities: {} });
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [cliPath, "serve", "--registry", registryPath],
+      args: [cliPath, "serve", "--registry", registryPath, "--source-config", ".mcp.json"],
       stderr: "pipe",
     });
 
@@ -61,8 +69,14 @@ describe("smode stdio MCP server end-to-end", () => {
       const list = await client.listTools();
       expect(list.tools.map((t) => t.name).sort()).toEqual(["execute", "search"]);
       const searchTool = list.tools.find((t) => t.name === "search")!;
+      const executeTool = list.tools.find((t) => t.name === "execute")!;
+      expect(searchTool._meta).toEqual({ "anthropic/alwaysLoad": true });
+      expect(executeTool._meta).toEqual({ "anthropic/alwaysLoad": true });
+      expect(searchTool.annotations).toEqual({ readOnlyHint: true, openWorldHint: false });
+      expect(executeTool.annotations).toEqual({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
       expect(searchTool.description).toContain("Wrapped MCP servers & capabilities:");
       expect(searchTool.description).toContain("mock (30 tools):");
+      expect(searchTool.description).not.toContain("other (");
 
       // 1. Search returns compact TypeScript signatures
       const searchRes = await client.callTool({
@@ -104,4 +118,61 @@ describe("smode stdio MCP server end-to-end", () => {
       await client.close();
     }
   });
+
+  it.skipIf(process.platform === "win32").each(["SIGINT", "SIGTERM"] as const)(
+    "stays responsive during execute and closes upstreams on %s",
+    async (signal) => {
+      const tmp = await mkdtemp(path.join(os.tmpdir(), "smode-shutdown-"));
+      tempDirs.push(tmp);
+      const registryPath = path.join(tmp, "registry.json");
+      const pidPath = path.join(tmp, "upstream.pid");
+      const upstreamCode = `
+        import { writeFileSync } from "node:fs";
+        import { runMockMcpServer } from ${JSON.stringify(pathToFileURL(mockServerPath).href)};
+        process.on("SIGTERM", () => {});
+        setInterval(() => {}, 1000);
+        writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
+        await runMockMcpServer();
+      `;
+      await writeFile(registryPath, JSON.stringify({
+        servers: {
+          mock: { config: {
+            transport: "stdio", command: process.execPath,
+            args: ["--input-type=module", "-e", upstreamCode],
+          } },
+        },
+      }));
+      const client = new Client({ name: "e2e-shutdown-test", version: "0.1.0" }, { capabilities: {} });
+      const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: [cliPath, "serve", "--registry", registryPath],
+        stderr: "pipe",
+      });
+      await client.connect(transport);
+      let upstreamPid: number | undefined;
+      try {
+        await client.listTools();
+        upstreamPid = Number(await readFile(pidPath, "utf8"));
+        expect(upstreamPid).toBeGreaterThan(0);
+        const pending = client.callTool({
+          name: "execute",
+          arguments: { code: "while (true) {}", timeoutMs: 30_000 },
+        }).catch(() => null);
+        await new Promise<void>((resolve) => setTimeout(resolve, 100));
+        await client.ping({ timeout: 1000 });
+        const closed = new Promise<void>((resolve) => { client.onclose = resolve; });
+        const start = performance.now();
+        process.kill(transport.pid!, signal);
+        await closed;
+        expect(performance.now() - start).toBeLessThan(500);
+        expect(await pending).toBeNull();
+        expect(() => process.kill(upstreamPid!, 0)).toThrow();
+      } finally {
+        await client.close();
+        if (upstreamPid && upstreamPid > 0) {
+          try { process.kill(upstreamPid, "SIGKILL"); } catch { /* Child already exited. */ }
+        }
+      }
+    },
+  );
 });

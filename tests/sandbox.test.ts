@@ -104,17 +104,39 @@ describe("QuickJS WASM sandbox", () => {
     expect(res.error).toContain("invoices:");
   });
 
-  it("enforces memory limits on runaway allocations", async () => {
-    const code = `
-      const junk = [];
-      while (true) {
-        junk.push(new Array(10000).fill("x".repeat(100)));
-      }
-    `;
+  it("rejects a guest allocation above the memory limit", async () => {
+    const code = "return new ArrayBuffer(16 * 1024 * 1024).byteLength;";
     const res = await executeInSandbox(code, upstream, {
       memoryLimitBytes: 4 * 1024 * 1024,
       timeoutMs: 2000,
     });
     expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/out of memory/i);
+  });
+
+  it("enforces UTF-8 limits including JSON escaping and truncation markers", async () => {
+    const maxOutputBytes = 97;
+    const maxLogBytes = 145;
+    const res = await executeInSandbox(`
+      const text = "😀\\n\\"".repeat(400);
+      console.log(text);
+      for (let i = 0; i < 200; i++) console.log("");
+      return { text };
+    `, upstream, { maxOutputBytes, maxLogBytes });
+    expect(res.ok).toBe(true);
+    expect(res.truncated).toBe(true);
+    const outputBytes = Buffer.byteLength(JSON.stringify(res.result));
+    expect(outputBytes).toBeLessThanOrEqual(maxOutputBytes);
+    expect(res.metrics.outputBytes).toBe(outputBytes);
+    expect(Buffer.byteLength(JSON.stringify(res.logs))).toBeLessThanOrEqual(maxLogBytes);
+  });
+
+  it("enforces the stack limit and leaves the next execution usable", async () => {
+    const overflow = await executeInSandbox("const recurse = () => recurse(); return recurse();", upstream, {
+      maxStackSizeBytes: 64 * 1024,
+    });
+    expect(overflow.ok).toBe(false);
+    expect(overflow.error).toMatch(/stack overflow/i);
+    expect((await executeInSandbox("return 42", upstream)).result).toBe(42);
   });
 });

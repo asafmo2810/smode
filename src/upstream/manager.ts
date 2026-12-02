@@ -1,3 +1,4 @@
+import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -170,7 +171,9 @@ export class UpstreamManager {
   private readonly callTimeoutMs: number;
 
   private readonly clients = new Map<string, Client>();
+  private readonly transports = new Map<Client, StdioClientTransport | SSEClientTransport | StreamableHTTPClientTransport>();
   private readonly connecting = new Map<string, Promise<Client>>();
+  private closed = false;
   private readonly toolsByServer = new Map<string, UpstreamToolInfo[]>();
   private readonly statusByServer = new Map<string, ServerConnectionStatus>();
 
@@ -206,7 +209,7 @@ export class UpstreamManager {
   }
 
   resolveServerName(nameOrJs: string): string | undefined {
-    if (nameOrJs in this.configs) return nameOrJs;
+    if (Object.hasOwn(this.configs, nameOrJs)) return nameOrJs;
     return this.serverJsToRaw.get(nameOrJs);
   }
 
@@ -221,6 +224,7 @@ export class UpstreamManager {
   }
 
   async ensureConnected(serverName: string): Promise<Client> {
+    if (this.closed) throw new Error("Upstream MCP connections are closed.");
     const rawServer = this.resolveServerName(serverName);
     if (!rawServer) {
       throw new Error(`Unknown upstream MCP server: ${serverName}`);
@@ -250,7 +254,7 @@ export class UpstreamManager {
     try {
       let transport;
       if (cfg.transport === "stdio") {
-        const mergedEnv: Record<string, string> = {};
+        const mergedEnv: Record<string, string> = Object.create(null);
         for (const [k, v] of Object.entries(process.env)) {
           if (v !== undefined) mergedEnv[k] = v;
         }
@@ -259,12 +263,19 @@ export class UpstreamManager {
             mergedEnv[k] = v;
           }
         }
+        const pathKey = process.platform === "win32" ? "Path" : "PATH";
+        const isPath = (key: string) => process.platform === "win32" ? key.toLowerCase() === "path" : key === "PATH";
+        const explicitPath = Object.entries(cfg.env ?? {}).find(([key]) => isPath(key))?.[1];
+        const inheritedPath = Object.entries(process.env).find(([key]) => isPath(key))?.[1];
+        for (const key of Object.keys(mergedEnv).filter(isPath)) delete mergedEnv[key];
+        mergedEnv[pathKey] = explicitPath ??
+          [path.dirname(process.execPath), inheritedPath].filter(Boolean).join(path.delimiter);
         transport = new StdioClientTransport({
           command: cfg.command,
           args: cfg.args ?? [],
           env: mergedEnv,
           cwd: cfg.cwd,
-          stderr: "pipe",
+          stderr: "ignore",
         });
       } else if (cfg.transport === "sse") {
         transport = new SSEClientTransport(new URL(cfg.url), {
@@ -276,6 +287,7 @@ export class UpstreamManager {
         });
       }
 
+      this.transports.set(client, transport);
       await withTimeout(
         client.connect(transport),
         this.connectTimeoutMs,
@@ -287,6 +299,7 @@ export class UpstreamManager {
         this.connectTimeoutMs,
         `Listing tools from MCP "${rawServer}"`,
       );
+      if (this.closed) throw new Error("Upstream MCP connections are closed.");
 
       const usedToolIds = new Set<string>();
       const toolMap = new Map<string, string>();
@@ -328,7 +341,7 @@ export class UpstreamManager {
         error: message,
       });
       try {
-        await client.close();
+        await this.closeClient(client);
       } catch {
         // ignore close error on failed connect
       }
@@ -346,7 +359,7 @@ export class UpstreamManager {
 
     await Promise.allSettled(
       serverNames.map(async (name) => {
-        if (!(name in this.configs)) return;
+        if (!Object.hasOwn(this.configs, name)) return;
         await this.ensureConnected(name);
       }),
     );
@@ -381,19 +394,21 @@ export class UpstreamManager {
     serverNameOrJs: string,
     toolNameOrJs: string,
     args: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<ToolCallOutput> {
+    signal?.throwIfAborted();
     const rawServer = this.resolveServerName(serverNameOrJs);
     if (!rawServer) {
       throw new Error(`Unknown MCP server "${serverNameOrJs}". Run search() to see available servers.`);
     }
     const client = await this.ensureConnected(rawServer);
+    signal?.throwIfAborted();
     const rawTool = this.resolveToolName(rawServer, toolNameOrJs);
 
-    const raw = await withTimeout(
-      client.callTool({ name: rawTool, arguments: args }),
-      this.callTimeoutMs,
-      `MCP call ${rawServer}.${rawTool}`,
-    );
+    const raw = await client.callTool({ name: rawTool, arguments: args }, undefined, {
+      signal,
+      ...(this.callTimeoutMs > 0 ? { timeout: this.callTimeoutMs } : {}),
+    });
 
     const { parsed, isError, rawBytes } = unwrapMcpResult(raw);
     if (isError) {
@@ -426,9 +441,46 @@ export class UpstreamManager {
     return parts.join("; ");
   }
 
+  private async closeClient(client: Client): Promise<void> {
+    const transport = this.transports.get(client);
+    if (!transport) return;
+    this.transports.delete(client);
+    if (transport instanceof StreamableHTTPClientTransport && transport.sessionId) {
+      // Release the remote session while the transport can still send a DELETE.
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          transport.terminateSession(),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, 100); }),
+        ]);
+      } catch {
+        // Servers may decline session deletion.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const pid = transport instanceof StdioClientTransport ? transport.pid : null;
+    const sendSignal = (signal: NodeJS.Signals) => {
+      if (pid === null) return;
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // The child may have already exited after receiving EOF.
+      }
+    };
+    const terminate = pid === null ? undefined : setTimeout(sendSignal, 100, "SIGTERM");
+    const kill = pid === null ? undefined : setTimeout(sendSignal, 200, "SIGKILL");
+    try {
+      await client.close();
+    } finally {
+      clearTimeout(terminate);
+      clearTimeout(kill);
+    }
+  }
+
   async closeAll(): Promise<void> {
-    const entries = Array.from(this.clients.entries());
+    this.closed = true;
     this.clients.clear();
-    await Promise.allSettled(entries.map(([, client]) => client.close()));
+    await Promise.allSettled(Array.from(this.transports.keys(), (client) => this.closeClient(client)));
   }
 }

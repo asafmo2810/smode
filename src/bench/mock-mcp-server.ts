@@ -1,6 +1,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { REAL_WORLD_STACK, type StackServer } from "./real-world-stack.js";
 
 // Deterministic mock datasets for benchmarking & e2e tests
 export const MOCK_USERS = Array.from({ length: 24 }, (_, i) => {
@@ -385,17 +386,17 @@ export function createMockToolCatalog(totalToolCount = 15): ToolSpec[] {
   return [...core, ...buildDistractorTools(distractorsNeeded)];
 }
 
-export async function runMockMcpServer(toolCount = 15): Promise<void> {
-  const tools = createMockToolCatalog(toolCount);
+export async function runMockMcpServer(toolCount = 15, stackServer?: StackServer): Promise<void> {
+  const tools = stackServer ? [] : createMockToolCatalog(toolCount);
   const byName = new Map(tools.map((t) => [t.name, t]));
 
   const server = new Server(
-    { name: "mock-enterprise-mcp", version: "0.1.0" },
+    { name: stackServer ?? "mock-enterprise-mcp", version: "0.1.0" },
     { capabilities: { tools: {} } },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: tools.map((t) => ({
+    tools: stackServer ? REAL_WORLD_STACK[stackServer] : tools.map((t) => ({
       name: t.name,
       description: t.description,
       inputSchema: t.inputSchema,
@@ -432,7 +433,12 @@ const isMain = process.argv[1] && process.argv[1].endsWith("mock-mcp-server.js")
 if (isMain) {
   const idx = process.argv.indexOf("--tool-count");
   const count = idx !== -1 && process.argv[idx + 1] ? Number(process.argv[idx + 1]) : 15;
-  runMockMcpServer(Number.isFinite(count) && count > 0 ? count : 15).catch((err) => {
+  const stackIndex = process.argv.indexOf("--stack-server");
+  const stackServer = stackIndex < 0 ? undefined : process.argv[stackIndex + 1];
+  if (stackIndex >= 0 && (!stackServer || !Object.hasOwn(REAL_WORLD_STACK, stackServer))) {
+    throw new Error(`Unknown benchmark server "${stackServer}".`);
+  }
+  runMockMcpServer(Number.isFinite(count) && count > 0 ? count : 15, stackServer as StackServer | undefined).catch((err) => {
     process.stderr.write(`mock-mcp-server error: ${String(err)}\n`);
     process.exit(1);
   });

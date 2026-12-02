@@ -1,21 +1,23 @@
-import { stripTypeScriptTypes } from "node:module";
+import { createRequire } from "node:module";
+import * as nodeModule from "node:module";
+import releaseSync from "@jitl/quickjs-wasmfile-release-sync";
 import {
-  getQuickJS,
-  QuickJSContext,
-  QuickJSDeferredPromise,
-  QuickJSHandle,
-  QuickJSWASMModule,
-} from "quickjs-emscripten";
-import { UpstreamManager } from "../upstream/manager.js";
+  newQuickJSWASMModuleFromVariant,
+  shouldInterruptAfterDeadline,
+  type QuickJSDeferredPromise,
+  type QuickJSHandle,
+  type QuickJSWASMModule,
+} from "quickjs-emscripten-core";
+import type { UpstreamManager, ToolCallOutput } from "../upstream/manager.js";
 
-let cachedQuickJS: Promise<QuickJSWASMModule> | null = null;
+let cachedQuickJS: Promise<QuickJSWASMModule> | undefined;
+const require = createRequire(import.meta.url);
 
-function loadQuickJS(): Promise<QuickJSWASMModule> {
-  if (!cachedQuickJS) {
-    cachedQuickJS = getQuickJS();
-  }
-  return cachedQuickJS;
-}
+export const MAX_CODE_BYTES = 256 * 1024;
+export const MAX_TOOL_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_TOOL_ARGUMENT_BYTES = 64 * 1024;
+const DEFAULT_OUTPUT_BYTES = 64 * 1024;
+const DEFAULT_LOG_BYTES = 16 * 1024;
 
 export interface SandboxExecuteOptions {
   timeoutMs?: number;
@@ -23,6 +25,8 @@ export interface SandboxExecuteOptions {
   maxStackSizeBytes?: number;
   maxToolCalls?: number;
   maxOutputBytes?: number;
+  maxLogBytes?: number;
+  signal?: AbortSignal;
 }
 
 export interface ToolCallDetail {
@@ -52,356 +56,279 @@ export interface SandboxExecuteResult {
   metrics: SandboxExecutionMetrics;
 }
 
+export type SandboxUpstream = Pick<UpstreamManager, "getConnectedBindings"> & {
+  callTool(
+    server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal,
+  ): Promise<Pick<ToolCallOutput, "parsed" | "rawBytes" | "responseShape">>;
+};
+
+export function executionTimeoutMs(timeoutMs?: number): number {
+  return typeof timeoutMs === "number" && Number.isFinite(timeoutMs)
+    ? Math.max(100, Math.min(Math.trunc(timeoutMs), 120_000))
+    : 30_000;
+}
+
+export function sandboxError(error: string, durationMs: number): SandboxExecuteResult {
+  return {
+    ok: false,
+    error,
+    logs: [],
+    metrics: {
+      durationMs, toolCallsCount: 0, upstreamLatencyMs: 0, upstreamRawBytes: 0,
+      outputBytes: 0, toolsCalled: [], toolCallDetails: [],
+    },
+  };
+}
+
 function stripTsIfNeeded(code: string): string {
   try {
-    return stripTypeScriptTypes(code, { mode: "strip" });
+    if (typeof nodeModule.stripTypeScriptTypes === "function") {
+      return nodeModule.stripTypeScriptTypes(code, { mode: "strip" });
+    }
+    // The Node 22.0 API predates the built-in stripper.
+    const amaro = require("amaro") as {
+      transformSync(source: string, options: { mode: "strip-only" }): { code: string };
+    };
+    return amaro.transformSync(code, { mode: "strip-only" }).code;
   } catch {
     return code;
   }
 }
 
-function marshalJsonIntoVm(vm: QuickJSContext, value: unknown): QuickJSHandle {
-  if (value === undefined) {
-    return vm.undefined;
-  }
-  const jsonStr = JSON.stringify(value);
-  if (jsonStr === undefined) {
-    return vm.undefined;
-  }
-  const jsonGlobal = vm.getProp(vm.global, "JSON");
-  const parseFn = vm.getProp(jsonGlobal, "parse");
-  const strHandle = vm.newString(jsonStr);
-  const callRes = vm.callFunction(parseFn, jsonGlobal, strHandle);
-  strHandle.dispose();
-  parseFn.dispose();
-  jsonGlobal.dispose();
-  return vm.unwrapResult(callRes);
-}
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value ?? null));
 
-function formatLogArg(val: unknown): string {
-  if (typeof val === "string") return val;
-  try {
-    return JSON.stringify(val);
-  } catch {
-    return String(val);
+function truncateJsonString(text: string, maxBytes: number, suffix: string): string {
+  if (jsonBytes(text) <= maxBytes) return text;
+  if (jsonBytes(suffix) > maxBytes) suffix = "";
+  let low = 0;
+  let high = Math.min(text.length, maxBytes);
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (jsonBytes(text.slice(0, mid) + suffix) <= maxBytes) low = mid;
+    else high = mid - 1;
   }
+  const prefix = text.slice(0, low).replace(/[\uD800-\uDBFF]$/, "");
+  return prefix + suffix;
 }
 
 export async function executeInSandbox(
   code: string,
-  upstream: UpstreamManager,
+  upstream: SandboxUpstream,
   options: SandboxExecuteOptions = {},
 ): Promise<SandboxExecuteResult> {
-  const startTime = performance.now();
-  const timeoutMs = Math.max(100, Math.min(options.timeoutMs ?? 30_000, 120_000));
-  const memoryLimitBytes = options.memoryLimitBytes ?? 32 * 1024 * 1024;
-  const maxStackSizeBytes = options.maxStackSizeBytes ?? 1024 * 1024;
-  const maxToolCalls = options.maxToolCalls ?? 50;
-  const maxOutputBytes = options.maxOutputBytes ?? 64 * 1024;
+  const start = performance.now();
+  if (Buffer.byteLength(code) > MAX_CODE_BYTES) {
+    return sandboxError(`Code exceeds the ${MAX_CODE_BYTES}-byte limit.`, performance.now() - start);
+  }
 
-  const logs: string[] = [];
-  let totalLogBytes = 0;
-  let toolCallsCount = 0;
-  let upstreamLatencyMs = 0;
-  let upstreamRawBytes = 0;
-  const toolsCalled: string[] = [];
-  const toolCallDetails: ToolCallDetail[] = [];
-  const lastToolResponseShape = { tool: "", shape: "" };
-
-  const buildMetrics = (outputBytes: number): SandboxExecutionMetrics => ({
-    durationMs: performance.now() - startTime,
-    toolCallsCount,
-    upstreamLatencyMs,
-    upstreamRawBytes,
-    outputBytes,
-    toolsCalled,
-    toolCallDetails,
-  });
-
-  // Ensure server/tool bindings are discovered before building the `mcp` global object.
-  const bindings = await upstream.getConnectedBindings();
-
-  const qjs = await loadQuickJS();
-  const runtime = qjs.newRuntime();
-  runtime.setMemoryLimit(memoryLimitBytes);
-  runtime.setMaxStackSize(maxStackSizeBytes);
-
+  const timeoutMs = executionTimeoutMs(options.timeoutMs);
   const deadline = Date.now() + timeoutMs;
-  let timedOut = false;
-  let disposed = false;
-  let finished = false;
+  const deadlineSignal = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([deadlineSignal, options.signal]) : deadlineSignal;
+  const maxOutputBytes = Math.max(4, options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES);
+  const maxLogBytes = Math.max(2, options.maxLogBytes ?? DEFAULT_LOG_BYTES);
+  const maxToolCalls = options.maxToolCalls ?? 50;
+  const interruptAtDeadline = shouldInterruptAfterDeadline(deadline);
+  const timeoutError = () => options.signal?.aborted
+    ? "Execution cancelled."
+    : `Execution timed out after ${timeoutMs}ms`;
 
-  runtime.setInterruptHandler(() => {
-    if (finished || disposed) return false;
-    if (Date.now() > deadline) {
-      timedOut = true;
-      return true;
-    }
-    return false;
-  });
-
-  const vm = runtime.newContext();
-  const pendingPromises = new Set<QuickJSDeferredPromise>();
-
-  const appendLog = (prefix: string, argHandles: QuickJSHandle[]) => {
-    if (totalLogBytes >= maxOutputBytes) return;
-    const parts = argHandles.map((h) => formatLogArg(vm.dump(h)));
-    const line = prefix ? `${prefix}: ${parts.join(" ")}` : parts.join(" ");
-    const lineBytes = Buffer.byteLength(line, "utf8");
-    if (totalLogBytes + lineBytes > maxOutputBytes) {
-      const remaining = Math.max(0, maxOutputBytes - totalLogBytes);
-      logs.push(line.slice(0, remaining) + "... [log truncated]");
-      totalLogBytes = maxOutputBytes;
-      return;
-    }
-    logs.push(line);
-    totalLogBytes += lineBytes;
+  const metrics = sandboxError("", 0).metrics;
+  const logs: string[] = [];
+  const done = (result: Omit<SandboxExecuteResult, "logs" | "metrics">): SandboxExecuteResult => {
+    metrics.durationMs = performance.now() - start;
+    return { ...result, logs, metrics };
+  };
+  const fail = (error: string) => {
+    const bounded = truncateJsonString(error, maxOutputBytes, "… [error truncated]");
+    return done({ ok: false, error: bounded, ...(bounded !== error ? { truncated: true } : {}) });
   };
 
-  const invokeUpstream = (
-    serverName: string,
-    toolName: string,
-    args: Record<string, unknown>,
-  ): QuickJSHandle => {
-    const promise = vm.newPromise();
-    pendingPromises.add(promise);
-    promise.settled.then(() => {
-      pendingPromises.delete(promise);
-    });
+  const [bindings, qjs] = await Promise.all([
+    upstream.getConnectedBindings(),
+    // The variant ships CJS declarations for its ESM default export.
+    cachedQuickJS ??= newQuickJSWASMModuleFromVariant(
+      releaseSync as unknown as Parameters<typeof newQuickJSWASMModuleFromVariant>[0],
+    ),
+  ]);
+  if (signal.aborted || Date.now() >= deadline) return fail(timeoutError());
 
-    if (toolCallsCount >= maxToolCalls) {
-      const errH = vm.newError(
-        `Tool call budget exceeded (max ${maxToolCalls} upstream calls per execution).`,
-      );
-      promise.reject(errH);
-      errH.dispose();
-      promise.settled.then(() => {
-        if (!disposed) runtime.executePendingJobs();
-      });
-      return promise.handle;
-    }
-
-    toolCallsCount += 1;
-    toolsCalled.push(`${serverName}.${toolName}`);
-    const callStart = performance.now();
-
-    upstream
-      .callTool(serverName, toolName, args)
-      .then((res) => {
-        const dur = performance.now() - callStart;
-        upstreamLatencyMs += dur;
-        upstreamRawBytes += res.rawBytes;
-        lastToolResponseShape.tool = `${serverName}.${toolName}`;
-        lastToolResponseShape.shape = res.responseShape;
-        toolCallDetails.push({
-          server: serverName,
-          tool: toolName,
-          args,
-          ok: true,
-          durationMs: Math.round(dur * 100) / 100,
-        });
-        if (disposed || timedOut) return;
-        try {
-          const valH = marshalJsonIntoVm(vm, res.parsed);
-          promise.resolve(valH);
-          valH.dispose();
-        } catch (marshalErr) {
-          const msg = marshalErr instanceof Error ? marshalErr.message : String(marshalErr);
-          const errH = vm.newError(`Failed to marshal tool result: ${msg}`);
-          promise.reject(errH);
-          errH.dispose();
-        }
-        promise.settled.then(() => {
-          if (!disposed && !timedOut) {
-            runtime.executePendingJobs();
-          }
-        });
-      })
-      .catch((err) => {
-        const dur = performance.now() - callStart;
-        upstreamLatencyMs += dur;
-        toolCallDetails.push({
-          server: serverName,
-          tool: toolName,
-          args,
-          ok: false,
-          durationMs: Math.round(dur * 100) / 100,
-        });
-        if (disposed || timedOut) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        const errH = vm.newError(msg);
-        promise.reject(errH);
-        errH.dispose();
-        promise.settled.then(() => {
-          if (!disposed && !timedOut) {
-            runtime.executePendingJobs();
-          }
-        });
-      });
-
-    return promise.handle;
-  };
+  const runtime = qjs.newRuntime();
+  runtime.setMemoryLimit(options.memoryLimitBytes ?? 32 * 1024 * 1024);
+  runtime.setMaxStackSize(options.maxStackSizeBytes ?? 1024 * 1024);
+  runtime.setInterruptHandler((rt) => signal.aborted || interruptAtDeadline(rt));
 
   try {
-    // 1. Setup captured `console`
-    const consoleObj = vm.newObject();
-    const logFn = vm.newFunction("log", (...args) => appendLog("", args));
-    const warnFn = vm.newFunction("warn", (...args) => appendLog("WARN", args));
-    const errorFn = vm.newFunction("error", (...args) => appendLog("ERROR", args));
-    vm.setProp(consoleObj, "log", logFn);
-    vm.setProp(consoleObj, "info", logFn);
-    vm.setProp(consoleObj, "warn", warnFn);
-    vm.setProp(consoleObj, "error", errorFn);
-    vm.setProp(vm.global, "console", consoleObj);
-    logFn.dispose();
-    warnFn.dispose();
-    errorFn.dispose();
-    consoleObj.dispose();
+    const vm = runtime.newContext();
+    const pendingPromises = new Set<QuickJSDeferredPromise>();
+    const calls = new Set<Promise<void>>();
+    const abort = new AbortController();
+    const callSignal = AbortSignal.any([signal, abort.signal]);
+    let wakeOnAbort: () => void;
+    const interrupted = new Promise<void>((resolve) => { wakeOnAbort = resolve; });
+    signal.addEventListener("abort", wakeOnAbort!, { once: true });
 
-    // 2. Setup `mcp` global namespace: `mcp.<server>.<tool>(args)` and `mcp.call(server, tool, args)`
-    const mcpObj = vm.newObject();
+    let logBytes = 2; // The brackets around the serialized logs array.
+    let toolArgumentBytes = 0;
+    let lastCallHint = "";
 
-    const genericCallFn = vm.newFunction("call", (srvH, toolH, argsH) => {
-      const serverName = String(vm.dump(srvH));
-      const toolName = String(vm.dump(toolH));
-      const rawArgs = argsH ? vm.dump(argsH) : {};
-      const argsObj =
-        rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
-          ? (rawArgs as Record<string, unknown>)
+    try {
+      // Capture the original JSON functions before user code can change the globals.
+      using json = vm.getProp(vm.global, "JSON");
+      using stringify = vm.getProp(json, "stringify");
+      using parse = vm.getProp(json, "parse");
+      const serialize = (handle: QuickJSHandle): string | undefined => {
+        using value = vm.unwrapResult(vm.callFunction(stringify, json, handle));
+        return vm.typeof(value) === "undefined" ? undefined : vm.getString(value);
+      };
+
+      const appendLog = (prefix: string, handles: QuickJSHandle[]) => {
+        if (logBytes >= maxLogBytes) return;
+        let line = prefix;
+        for (const handle of handles) {
+          let text: string;
+          try {
+            text = vm.typeof(handle) === "string" ? vm.getString(handle) : serialize(handle) ?? "undefined";
+          } catch {
+            text = "[unserializable value]";
+          }
+          line += (line ? " " : "") + text;
+          if (jsonBytes(line) + logBytes > maxLogBytes) break;
+        }
+        const remaining = maxLogBytes - logBytes - Number(logs.length > 0);
+        if (remaining < 2) return;
+        const bounded = truncateJsonString(line, remaining, "… [log truncated]");
+        logs.push(bounded);
+        logBytes += jsonBytes(bounded) + Number(logs.length > 1);
+        if (bounded !== line) logBytes = maxLogBytes;
+      };
+
+      const invokeUpstream = (server: string, tool: string, argsHandle?: QuickJSHandle): QuickJSHandle => {
+        if (metrics.toolCallsCount >= maxToolCalls) {
+          throw new Error(`Tool call budget exceeded (max ${maxToolCalls} upstream calls per execution).`);
+        }
+        const argsJson = argsHandle ? serialize(argsHandle) ?? "{}" : "{}";
+        const argumentBytes = Buffer.byteLength(argsJson) + jsonBytes(server) + jsonBytes(tool);
+        if (toolArgumentBytes + argumentBytes > MAX_TOOL_ARGUMENT_BYTES) {
+          throw new Error(`Tool call inputs exceed the ${MAX_TOOL_ARGUMENT_BYTES}-byte execution budget.`);
+        }
+        const parsed: unknown = JSON.parse(argsJson);
+        const args = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? parsed as Record<string, unknown>
           : {};
-      return invokeUpstream(serverName, toolName, argsObj);
-    });
-    vm.setProp(mcpObj, "call", genericCallFn);
-    genericCallFn.dispose();
+        toolArgumentBytes += argumentBytes;
+        metrics.toolCallsCount++;
+        metrics.toolsCalled.push(`${server}.${tool}`);
 
-    for (const binding of bindings) {
-      const srvObj = vm.newObject();
-      for (const jsTool of binding.jsTools) {
-        const toolFn = vm.newFunction(jsTool, (argsH) => {
-          const rawArgs = argsH ? vm.dump(argsH) : {};
-          const argsObj =
-            rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
-              ? (rawArgs as Record<string, unknown>)
-              : {};
-          return invokeUpstream(binding.rawServer, jsTool, argsObj);
+        const deferred = vm.newPromise();
+        pendingPromises.add(deferred);
+        const callStart = performance.now();
+        const call = Promise.resolve().then(async () => {
+          let ok = false;
+          try {
+            if (callSignal.aborted) return;
+            const response = await upstream.callTool(server, tool, args, callSignal);
+            if (callSignal.aborted) return;
+            metrics.upstreamRawBytes += response.rawBytes;
+            lastCallHint = ` [Hint: last call ${server}.${tool} returned shape: ${response.responseShape}]`;
+            const payload = JSON.stringify(response.parsed);
+            if (payload === undefined) {
+              deferred.resolve(vm.undefined);
+            } else {
+              if (Buffer.byteLength(payload) > MAX_TOOL_RESPONSE_BYTES) {
+                throw new Error(`Upstream response exceeds ${MAX_TOOL_RESPONSE_BYTES} bytes.`);
+              }
+              using text = vm.newString(payload);
+              using value = vm.unwrapResult(vm.callFunction(parse, json, text));
+              deferred.resolve(value);
+            }
+            ok = true;
+          } catch (error) {
+            if (callSignal.aborted) return;
+            const message = error instanceof Error ? error.message : String(error);
+            using value = vm.newError(truncateJsonString(message, maxOutputBytes, "…"));
+            deferred.reject(value);
+          } finally {
+            if (!callSignal.aborted) {
+              const durationMs = performance.now() - callStart;
+              metrics.upstreamLatencyMs += durationMs;
+              metrics.toolCallDetails.push({ server, tool, args, ok, durationMs: Math.round(durationMs * 100) / 100 });
+              pendingPromises.delete(deferred);
+              deferred.dispose();
+            }
+          }
         });
-        vm.setProp(srvObj, jsTool, toolFn);
-        toolFn.dispose();
+        calls.add(call);
+        void call.then(() => calls.delete(call), () => calls.delete(call));
+        return deferred.handle;
+      };
+
+      using consoleObject = vm.newObject(vm.null);
+      using log = vm.newFunction("log", (...args) => appendLog("", args));
+      using warn = vm.newFunction("warn", (...args) => appendLog("WARN:", args));
+      using error = vm.newFunction("error", (...args) => appendLog("ERROR:", args));
+      vm.setProp(consoleObject, "log", log);
+      vm.setProp(consoleObject, "info", log);
+      vm.setProp(consoleObject, "warn", warn);
+      vm.setProp(consoleObject, "error", error);
+      vm.setProp(vm.global, "console", consoleObject);
+
+      using mcp = vm.newObject(vm.null);
+      using genericCall = vm.newFunction("call", (server, tool, args) => {
+        if (!server || !tool || vm.typeof(server) !== "string" || vm.typeof(tool) !== "string") {
+          throw new Error("mcp.call requires string server and tool names.");
+        }
+        return invokeUpstream(vm.getString(server), vm.getString(tool), args);
+      });
+      vm.setProp(mcp, "call", genericCall);
+      for (const { jsServer, rawServer, jsTools } of bindings) {
+        using server = vm.newObject(vm.null);
+        for (const jsTool of jsTools) {
+          using tool = vm.newFunction(jsTool, (args) => invokeUpstream(rawServer, jsTool, args));
+          vm.setProp(server, jsTool, tool);
+        }
+        vm.setProp(mcp, jsServer, server);
       }
-      vm.setProp(mcpObj, binding.jsServer, srvObj);
-      srvObj.dispose();
+      vm.setProp(vm.global, "mcp", mcp);
+
+      const wrappedCode = stripTsIfNeeded(`(async () => {\n${code}\n})()`);
+      using resultPromise = vm.unwrapResult(vm.evalCode(wrappedCode, "sandbox.js"));
+      while (!signal.aborted && Date.now() < deadline) {
+        const jobs = runtime.executePendingJobs();
+        if (jobs.error) jobs.error.context.unwrapResult(jobs);
+        const state = vm.getPromiseState(resultPromise);
+        if (state.type === "fulfilled") {
+          using value = state.notAPromise ? state.value.dup() : state.value;
+          const serialized = serialize(value);
+          if (signal.aborted || Date.now() >= deadline) return fail(timeoutError());
+          if (serialized === undefined) {
+            metrics.outputBytes = 4;
+            return done({ ok: true });
+          }
+          const bytes = Buffer.byteLength(serialized);
+          if (bytes <= maxOutputBytes) {
+            metrics.outputBytes = bytes;
+            return done({ ok: true, result: JSON.parse(serialized) });
+          }
+          const result = truncateJsonString(serialized, maxOutputBytes, "\n… [output truncated]");
+          metrics.outputBytes = jsonBytes(result);
+          return done({ ok: true, result, truncated: true });
+        }
+        if (state.type === "rejected") vm.unwrapResult(state);
+        await Promise.race([interrupted, ...calls]);
+      }
+      return fail(timeoutError());
+    } catch (error) {
+      if (signal.aborted || Date.now() >= deadline) return fail(timeoutError());
+      const message = error instanceof Error ? error.message : String(error);
+      return fail(message + lastCallHint);
+    } finally {
+      abort.abort();
+      signal.removeEventListener("abort", wakeOnAbort!);
+      for (const pending of pendingPromises) pending.dispose();
+      vm.dispose();
     }
-
-    vm.setProp(vm.global, "mcp", mcpObj);
-    mcpObj.dispose();
-
-    // 3. Wrap in async IIFE first (so top-level `return` is valid TS) then strip TypeScript annotations
-    const wrappedRaw = `(async () => {\n${code}\n})()`;
-    const wrappedCode = stripTsIfNeeded(wrappedRaw);
-
-    const evalRes = vm.evalCode(wrappedCode, "sandbox.js");
-    if (evalRes.error) {
-      const errVal = vm.dump(evalRes.error);
-      evalRes.error.dispose();
-      const errMsg =
-        errVal && typeof errVal === "object" && "message" in errVal
-          ? String((errVal as { message: unknown }).message)
-          : String(errVal);
-      return {
-        ok: false,
-        logs,
-        error: timedOut ? `Execution timed out after ${timeoutMs}ms` : errMsg,
-        metrics: buildMetrics(0),
-      };
-    }
-
-    const promiseHandle = evalRes.value;
-    const resolvedPromise = vm.resolvePromise(promiseHandle);
-    runtime.executePendingJobs();
-
-    let timeoutTimer: NodeJS.Timeout | undefined;
-    const timeoutRace = new Promise<"__SMODE_TIMEOUT__">((resolve) => {
-      timeoutTimer = setTimeout(() => {
-        timedOut = true;
-        resolve("__SMODE_TIMEOUT__");
-      }, timeoutMs + 50);
-    });
-
-    const settledOrTimeout = await Promise.race([
-      resolvedPromise,
-      timeoutRace,
-    ]);
-    finished = true;
-    if (timeoutTimer) clearTimeout(timeoutTimer);
-    promiseHandle.dispose();
-
-    if (settledOrTimeout === "__SMODE_TIMEOUT__") {
-      return {
-        ok: false,
-        logs,
-        error: `Execution timed out after ${timeoutMs}ms`,
-        metrics: buildMetrics(0),
-      };
-    }
-
-    if (settledOrTimeout.error) {
-      const errVal = vm.dump(settledOrTimeout.error);
-      settledOrTimeout.error.dispose();
-      const baseMsg =
-        errVal && typeof errVal === "object" && "message" in errVal
-          ? String((errVal as { message: unknown }).message)
-          : String(errVal);
-      const shapeHint =
-        !timedOut && lastToolResponseShape.tool
-          ? ` [Hint: last call ${lastToolResponseShape.tool} returned shape: ${lastToolResponseShape.shape}]`
-          : "";
-      return {
-        ok: false,
-        logs,
-        error: timedOut ? `Execution timed out after ${timeoutMs}ms` : `${baseMsg}${shapeHint}`,
-        metrics: buildMetrics(0),
-      };
-    }
-
-    const rawResult = vm.dump(settledOrTimeout.value);
-    settledOrTimeout.value.dispose();
-
-    if (timedOut) {
-      return {
-        ok: false,
-        logs,
-        error: `Execution timed out after ${timeoutMs}ms`,
-        metrics: buildMetrics(0),
-      };
-    }
-
-    let result = rawResult;
-    let truncated = false;
-    const serialized = JSON.stringify(rawResult ?? null) ?? "null";
-    let outputBytes = Buffer.byteLength(serialized, "utf8");
-
-    if (outputBytes > maxOutputBytes) {
-      truncated = true;
-      result =
-        serialized.slice(0, maxOutputBytes) +
-        `\n... [output truncated from ${outputBytes} bytes to ${maxOutputBytes} bytes]`;
-      outputBytes = maxOutputBytes;
-    }
-
-    return {
-      ok: true,
-      result,
-      logs,
-      ...(truncated ? { truncated: true } : {}),
-      metrics: buildMetrics(outputBytes),
-    };
   } finally {
-    disposed = true;
-    for (const p of pendingPromises) {
-      if (p.alive) p.dispose();
-    }
-    pendingPromises.clear();
-    vm.dispose();
     runtime.dispose();
   }
 }
