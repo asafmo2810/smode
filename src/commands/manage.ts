@@ -8,6 +8,7 @@ import {
   DiscoveredConfig,
   discoverAllConfigs,
 } from "../adapters/index.js";
+import { parseJsonConfig } from "../adapters/json-adapter.js";
 import {
   createBackup,
   getDefaultRegistryPath,
@@ -59,26 +60,29 @@ export interface DisableActionRecord {
   backupPath?: string;
 }
 
-export function resolveDefaultSmodeSpec(registryPath: string): SmodeServerSpec {
+export function resolveDefaultSmodeSpec(registryPath: string, sourceConfig?: string): SmodeServerSpec {
   const thisFile = fileURLToPath(import.meta.url);
   const cliJsPath = path.resolve(path.dirname(thisFile), "..", "cli.js");
   return {
     command: process.execPath,
-    args: [cliJsPath, "serve", "--registry", registryPath],
+    args: [
+      cliJsPath, "serve", "--registry", path.resolve(registryPath),
+      ...(sourceConfig ? ["--source-config", path.resolve(sourceConfig)] : []),
+    ],
   };
 }
 
 async function hasSmodeEntry(cfg: DiscoveredConfig): Promise<boolean> {
   const raw = await readFile(cfg.path, "utf8");
   if (cfg.format === "json") {
-    const doc = JSON.parse(raw) as Record<string, unknown>;
+    const doc = parseJsonConfig(raw, cfg.rootKey);
     const map = doc[cfg.rootKey];
-    return Boolean(map && typeof map === "object" && !Array.isArray(map) && "smode" in map);
+    return Boolean(map && typeof map === "object" && !Array.isArray(map) && Object.hasOwn(map, "smode"));
   }
   const { parse } = await import("smol-toml");
   const doc = parse(raw) as Record<string, unknown>;
   const map = doc[cfg.rootKey];
-  return Boolean(map && typeof map === "object" && !Array.isArray(map) && "smode" in map);
+  return Boolean(map && typeof map === "object" && !Array.isArray(map) && Object.hasOwn(map, "smode"));
 }
 
 export async function scanConfigs(opts: {
@@ -143,6 +147,7 @@ export async function enableSmode(opts: EnableOptions = {}): Promise<EnableActio
   const scopes: ConfigScope[] =
     opts.scopes && opts.scopes.length > 0 ? opts.scopes : ["project", "global"];
   const clients = opts.clients && opts.clients.length > 0 ? opts.clients : ALL_CLIENTS;
+  const exclude = new Set(opts.exclude);
 
   const actions: EnableActionRecord[] = [];
 
@@ -153,18 +158,20 @@ export async function enableSmode(opts: EnableOptions = {}): Promise<EnableActio
 
     const registryPath = getDefaultRegistryPath(scope, cwd, homeDir);
     const registry = await loadRegistry(registryPath, scope);
-    const smodeSpec = opts.smodeSpec ?? resolveDefaultSmodeSpec(registryPath);
-
-    let registryDirty = false;
 
     for (const cfg of existingConfigs) {
       const adapter = ADAPTERS[cfg.client];
+      const smodeSpec = opts.smodeSpec ?? resolveDefaultSmodeSpec(registryPath, cfg.path);
+      const excluded = Object.entries(registry.servers).filter(
+        ([, entry]) => entry.sourcePath === cfg.path && exclude.has(entry.name),
+      );
       const applyRes = await adapter.applySmode(cfg.path, cfg.rootKey, smodeSpec, {
         exclude: opts.exclude,
+        restore: Object.fromEntries(excluded.map(([, entry]) => [entry.name, entry.config])),
       });
 
       const wrappedNames = Object.keys(applyRes.wrapped);
-      if (!applyRes.changed && wrappedNames.length === 0) {
+      if (!applyRes.changed && excluded.length === 0) {
         continue;
       }
 
@@ -185,8 +192,13 @@ export async function enableSmode(opts: EnableOptions = {}): Promise<EnableActio
             addedAt: new Date().toISOString(),
           };
         }
-        registryDirty = true;
+        // Make the wrapped entries recoverable before removing them from the client file.
+        await saveRegistry(registryPath, registry);
         await writeFile(cfg.path, applyRes.nextContent, "utf8");
+        if (excluded.length > 0) {
+          for (const [key] of excluded) delete registry.servers[key];
+          await saveRegistry(registryPath, registry);
+        }
       }
 
       actions.push({
@@ -200,9 +212,6 @@ export async function enableSmode(opts: EnableOptions = {}): Promise<EnableActio
       });
     }
 
-    if (registryDirty && !opts.dryRun) {
-      await saveRegistry(registryPath, registry);
-    }
   }
 
   return actions;
@@ -228,7 +237,7 @@ export async function disableSmode(opts: DisableOptions = {}): Promise<DisableAc
       if (!cfg.exists) continue;
       const adapter = ADAPTERS[cfg.client];
 
-      const serversForFile: Record<string, ManagedServerEntry["config"]> = {};
+      const serversForFile: Record<string, ManagedServerEntry["config"]> = Object.create(null);
       const keysToRemove: string[] = [];
 
       for (const [regKey, entry] of Object.entries(registry.servers)) {

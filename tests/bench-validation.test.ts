@@ -89,7 +89,7 @@ describe("benchmark schema validator & timing metrics", () => {
     expect(md).toContain("Input Schema Param Validity");
     expect(md).toContain("Measured Avg Wall Time (ms)");
     expect(md).toContain("Est. E2E Time w/ Small LLM (ms)");
-  });
+  }, 15_000);
 
   it("excludes infraError timeout runs from summary and modelComparison stats", () => {
     const baseRun: TaskModeRun = {

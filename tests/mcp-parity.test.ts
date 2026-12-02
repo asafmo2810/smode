@@ -16,7 +16,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeInSandbox } from "../src/sandbox/quickjs.js";
-import { createSmodeServer } from "../src/server/mcp-server.js";
+// Load the built server so execute starts the same worker shipped by the CLI.
+import { createSmodeServer } from "../dist/server/mcp-server.js";
 import { UpstreamServerConfig } from "../src/types.js";
 import { UpstreamManager, unwrapMcpResult } from "../src/upstream/manager.js";
 

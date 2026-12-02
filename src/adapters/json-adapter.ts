@@ -1,6 +1,8 @@
 import { access, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import {
   ClientName,
   ConfigScope,
@@ -22,6 +24,40 @@ async function fileExists(p: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export function parseJsonConfig(text: string, rootKey: string): Record<string, unknown> {
+  if (rootKey !== "servers") return JSON.parse(text);
+  const errors: ParseError[] = [];
+  const doc: unknown = parse(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0) {
+    const { error, offset } = errors[0];
+    throw new Error(`Invalid VS Code MCP config at offset ${offset}: ${printParseErrorCode(error)}`);
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    throw new Error("VS Code MCP config must be a JSON object");
+  }
+  return doc as Record<string, unknown>;
+}
+
+function updateJsonConfig(
+  text: string,
+  doc: Record<string, unknown>,
+  rootKey: string,
+  previous: Record<string, unknown>,
+  next: Record<string, unknown>,
+): string {
+  if (rootKey !== "servers") return JSON.stringify({ ...doc, [rootKey]: next }, null, 2) + "\n";
+
+  const formattingOptions = { insertSpaces: true, tabSize: 2, eol: text.includes("\r\n") ? "\r\n" : "\n" };
+  const names = new Set([...Object.keys(previous), ...Object.keys(next)]);
+  for (const name of names) {
+    const before = Object.hasOwn(previous, name) ? previous[name] : undefined;
+    const after = Object.hasOwn(next, name) ? next[name] : undefined;
+    if (isDeepStrictEqual(before, after)) continue;
+    text = applyEdits(text, modify(text, [rootKey, name], after, { formattingOptions }));
+  }
+  return text;
 }
 
 export function normalizeServerEntry(raw: Record<string, unknown>): UpstreamServerConfig | null {
@@ -148,17 +184,17 @@ class JsonClientAdapter implements ClientAdapter {
     rootKey: string,
   ): Promise<Record<string, UpstreamServerConfig>> {
     const rawText = await readFile(filePath, "utf8");
-    const doc = JSON.parse(rawText) as Record<string, unknown>;
+    const doc = parseJsonConfig(rawText, rootKey);
     const map = doc[rootKey];
     if (!map || typeof map !== "object" || Array.isArray(map)) {
       return {};
     }
-    const result: Record<string, UpstreamServerConfig> = {};
+    const result: Record<string, UpstreamServerConfig> = Object.create(null);
     for (const [name, value] of Object.entries(map as Record<string, unknown>)) {
       if (name === "smode") continue;
       if (!value || typeof value !== "object" || Array.isArray(value)) continue;
       const obj = value as Record<string, unknown>;
-      if (obj.disabled === true) continue;
+      if (obj.disabled === true || obj.enabled === false) continue;
       const normalized = normalizeServerEntry(obj);
       if (normalized) {
         result[name] = normalized;
@@ -174,16 +210,16 @@ class JsonClientAdapter implements ClientAdapter {
     opts: ApplySmodeOptions = {},
   ): Promise<ApplySmodeResult> {
     const rawText = await readFile(filePath, "utf8");
-    const doc = JSON.parse(rawText) as Record<string, unknown>;
+    const doc = parseJsonConfig(rawText, rootKey);
     const existingMap =
       doc[rootKey] && typeof doc[rootKey] === "object" && !Array.isArray(doc[rootKey])
         ? ({ ...(doc[rootKey] as Record<string, unknown>) } as Record<string, unknown>)
         : {};
 
     const excludeSet = new Set(opts.exclude ?? []);
-    const wrapped: Record<string, UpstreamServerConfig> = {};
+    const wrapped: Record<string, UpstreamServerConfig> = Object.create(null);
     const skipped: string[] = [];
-    const nextMap: Record<string, unknown> = {};
+    const nextMap: Record<string, unknown> = Object.create(null);
 
     for (const [name, value] of Object.entries(existingMap)) {
       if (name === "smode") {
@@ -194,7 +230,7 @@ class JsonClientAdapter implements ClientAdapter {
         continue;
       }
       const obj = value as Record<string, unknown>;
-      if (excludeSet.has(name) || (!opts.includeDisabled && obj.disabled === true)) {
+      if (excludeSet.has(name) || (!opts.includeDisabled && (obj.disabled === true || obj.enabled === false))) {
         nextMap[name] = value;
         skipped.push(name);
         continue;
@@ -208,20 +244,28 @@ class JsonClientAdapter implements ClientAdapter {
       wrapped[name] = normalized;
     }
 
-    const includeStdioType = this.client === "copilot" || this.client === "claude";
+    const isCopilotCli = this.client === "copilot" && rootKey === "mcpServers";
+    const includeStdioType = rootKey === "servers" || this.client === "claude";
+    for (const [name, config] of Object.entries(opts.restore ?? {})) {
+      if (!Object.hasOwn(nextMap, name)) {
+        nextMap[name] = serializeServerForJson(config, includeStdioType);
+        skipped.push(name);
+      }
+    }
+    const previousSmode = existingMap.smode;
     nextMap.smode = {
+      ...(previousSmode && typeof previousSmode === "object" && !Array.isArray(previousSmode)
+        ? previousSmode
+        : {}),
       ...(includeStdioType ? { type: "stdio" } : {}),
+      ...(this.client === "claude" ? { alwaysLoad: true } : {}),
+      ...(isCopilotCli ? { type: "local", tools: ["*"], deferTools: "never" } : {}),
       command: smodeSpec.command,
       args: smodeSpec.args,
     };
 
-    const nextDoc: Record<string, unknown> = {
-      ...doc,
-      [rootKey]: nextMap,
-    };
-
-    const nextContent = JSON.stringify(nextDoc, null, 2) + "\n";
-    const changed = Object.keys(wrapped).length > 0 || !("smode" in existingMap);
+    const nextContent = updateJsonConfig(rawText, doc, rootKey, existingMap, nextMap);
+    const changed = Object.keys(wrapped).length > 0 || !isDeepStrictEqual(previousSmode, nextMap.smode);
     return { wrapped, skipped, nextContent, changed };
   }
 
@@ -231,13 +275,14 @@ class JsonClientAdapter implements ClientAdapter {
     servers: Record<string, UpstreamServerConfig>,
   ): Promise<RestoreResult> {
     const rawText = await readFile(filePath, "utf8");
-    const doc = JSON.parse(rawText) as Record<string, unknown>;
-    const existingMap =
-      doc[rootKey] && typeof doc[rootKey] === "object" && !Array.isArray(doc[rootKey])
-        ? ({ ...(doc[rootKey] as Record<string, unknown>) } as Record<string, unknown>)
-        : {};
+    const doc = parseJsonConfig(rawText, rootKey);
+    const map = doc[rootKey];
+    const previous = map && typeof map === "object" && !Array.isArray(map)
+      ? (map as Record<string, unknown>)
+      : {};
+    const existingMap: Record<string, unknown> = { __proto__: null, ...previous };
 
-    const hadSmode = "smode" in existingMap;
+    const hadSmode = Object.hasOwn(existingMap, "smode");
     delete existingMap.smode;
 
     const restored: string[] = [];
@@ -249,12 +294,7 @@ class JsonClientAdapter implements ClientAdapter {
       }
     }
 
-    const nextDoc: Record<string, unknown> = {
-      ...doc,
-      [rootKey]: existingMap,
-    };
-
-    const nextContent = JSON.stringify(nextDoc, null, 2) + "\n";
+    const nextContent = updateJsonConfig(rawText, doc, rootKey, previous, existingMap);
     return {
       restored,
       nextContent,
@@ -317,10 +357,38 @@ export const copilotAdapter = new JsonClientAdapter("copilot", [
     scope: "global",
     rootKey: "servers",
     label: "VS Code User (mcp.json)",
-    resolvePath: (_cwd, home) =>
-      process.platform === "darwin"
-        ? path.join(home, "Library", "Application Support", "Code", "User", "mcp.json")
-        : path.join(home, ".config", "Code", "User", "mcp.json"),
+    resolvePath: (_cwd, home) => {
+      const userData = process.platform === "darwin"
+        ? path.join(home, "Library", "Application Support")
+        : process.platform === "win32"
+          ? (process.env.APPDATA || path.join(home, "AppData", "Roaming"))
+          : (process.env.XDG_CONFIG_HOME || path.join(home, ".config"));
+      return path.join(userData, "Code", "User", "mcp.json");
+    },
     includeWhenMissing: false,
+  },
+]);
+
+export const cursorAdapter = new JsonClientAdapter("cursor", [
+  {
+    scope: "project",
+    rootKey: "mcpServers",
+    label: "Cursor (.cursor/mcp.json)",
+    resolvePath: (cwd) => path.join(cwd, ".cursor", "mcp.json"),
+  },
+  {
+    scope: "global",
+    rootKey: "mcpServers",
+    label: "Cursor (~/.cursor/mcp.json)",
+    resolvePath: (_cwd, home) => path.join(home, ".cursor", "mcp.json"),
+  },
+]);
+
+export const windsurfAdapter = new JsonClientAdapter("windsurf", [
+  {
+    scope: "global",
+    rootKey: "mcpServers",
+    label: "Windsurf (~/.codeium/windsurf/mcp_config.json)",
+    resolvePath: (_cwd, home) => path.join(home, ".codeium", "windsurf", "mcp_config.json"),
   },
 ]);

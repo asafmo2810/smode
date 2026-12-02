@@ -1,0 +1,67 @@
+name: Release npm and MCP Registry
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      - name: Confirm npm CLI version (>= 11.5.1 for OIDC)
+        run: npm --version
+
+      - name: Assert git tag matches package.json and server.json
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG_NAME#v}"
+          PKG_VER=$(node -p "require('./package.json').version")
+          SRV_VER=$(node -p "require('./server.json').version")
+          PKG_SRV_VER=$(node -p "require('./server.json').packages[0].version")
+          if [ "$VERSION" != "$PKG_VER" ] || [ "$VERSION" != "$SRV_VER" ] || [ "$VERSION" != "$PKG_SRV_VER" ]; then
+            echo "Version mismatch: tag=$VERSION package=$PKG_VER server=$SRV_VER pkgEntry=$PKG_SRV_VER"
+            exit 1
+          fi
+
+      - name: Install, build, and test
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Publish package to npm via OIDC Trusted Publishing
+        run: npm publish --provenance
+
+      - name: Wait for npm registry propagation
+        run: sleep 10
+
+      - name: Install mcp-publisher CLI
+        shell: bash
+        run: |
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
+            | tar -xz mcp-publisher
+          chmod +x mcp-publisher
+
+      - name: Validate and publish to Official MCP Registry via GitHub OIDC
+        run: |
+          ./mcp-publisher validate server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

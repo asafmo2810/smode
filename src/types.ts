@@ -1,4 +1,4 @@
-export type ClientName = "claude" | "codex" | "antigravity" | "copilot";
+export type ClientName = "claude" | "codex" | "antigravity" | "copilot" | "cursor" | "windsurf";
 
 export type ConfigScope = "project" | "global";
 

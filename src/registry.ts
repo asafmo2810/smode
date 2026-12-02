@@ -1,4 +1,5 @@
-import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { BackupRecord, ClientName, ConfigScope, SmodeRegistry } from "./types.js";
@@ -24,7 +25,7 @@ export function createEmptyRegistry(scope: ConfigScope): SmodeRegistry {
     version: 1,
     scope,
     updatedAt: new Date().toISOString(),
-    servers: {},
+    servers: Object.create(null),
     backups: [],
   };
 }
@@ -40,7 +41,7 @@ export async function loadRegistry(
       version: 1,
       scope: parsed.scope ?? fallbackScope,
       updatedAt: parsed.updatedAt ?? new Date().toISOString(),
-      servers: parsed.servers ?? {},
+      servers: Object.assign(Object.create(null), parsed.servers),
       backups: Array.isArray(parsed.backups) ? parsed.backups : [],
     };
   } catch (err) {
@@ -53,15 +54,19 @@ export async function loadRegistry(
 
 export async function saveRegistry(registryPath: string, registry: SmodeRegistry): Promise<void> {
   const dir = path.dirname(registryPath);
-  await mkdir(dir, { recursive: true });
+  await mkdir(dir, { recursive: true, mode: 0o700 });
   const next: SmodeRegistry = {
     ...registry,
     version: 1,
     updatedAt: new Date().toISOString(),
   };
-  const tmpPath = `${registryPath}.tmp-${process.pid}-${Date.now()}`;
-  await writeFile(tmpPath, JSON.stringify(next, null, 2) + "\n", "utf8");
-  await rename(tmpPath, registryPath);
+  const tmpPath = `${registryPath}.tmp-${randomUUID()}`;
+  try {
+    await writeFile(tmpPath, JSON.stringify(next, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    await rename(tmpPath, registryPath);
+  } finally {
+    await rm(tmpPath, { force: true });
+  }
 }
 
 export async function createBackup(
@@ -72,11 +77,11 @@ export async function createBackup(
   homeDir = os.homedir(),
 ): Promise<BackupRecord> {
   const backupDir = getBackupDir(scope, cwd, homeDir);
-  await mkdir(backupDir, { recursive: true });
+  await mkdir(backupDir, { recursive: true, mode: 0o700 });
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
   const baseName = path.basename(filePath);
-  const backupPath = path.join(backupDir, `${client}-${timestamp}-${baseName}`);
-  await copyFile(filePath, backupPath);
+  const backupPath = path.join(backupDir, `${client}-${timestamp}-${randomUUID()}-${baseName}`);
+  await writeFile(backupPath, await readFile(filePath), { mode: 0o600, flag: "wx" });
   return {
     client,
     sourcePath: filePath,
