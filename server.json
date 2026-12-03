@@ -3,7 +3,7 @@
   "name": "io.github.asafmo2810/smode",
   "title": "smode",
   "description": "Code-Mode MCP wrapper behind search and execute tools in a QuickJS WASM sandbox.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "repository": {
     "url": "https://github.com/asafmo2810/smode",
     "source": "github"
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@asafmo2810/smode",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
