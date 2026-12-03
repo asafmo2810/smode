@@ -30,9 +30,9 @@ smode --help
 ### Install via npm (once published)
 
 ```bash
-npm install -g smode
+npm install -g @asafmo2810/smode
 # or run directly without a global install:
-npx smode scan
+npx @asafmo2810/smode scan
 ```
 
 ## Quickstart
@@ -70,7 +70,7 @@ Scripted tasks against local MCP fixtures averaged **315.3x intermediate payload
 | 250 | 49,578 → 634 (−98.7%) | 255,019 → 3,684 (−98.6%) |
 
 ```bash
-npx smode bench --mode offline --scales 100,250
+npx @asafmo2810/smode bench --mode offline --scales 100,250
 ```
 
 The offline benchmark needs no model credentials. It writes Markdown and JSON reports to `benchmarks/results/` by default.
@@ -123,7 +123,7 @@ Generated entries use absolute paths to Node and the installed CLI, so GUI clien
 
 ## CLI Usage
 
-Use `npx smode` in place of `smode` if the CLI is not on your PATH. `--client` accepts a comma-separated list, and the default scope includes both project and global configs.
+Use `npx @asafmo2810/smode` in place of `smode` if the CLI is not on your PATH. `--client` accepts a comma-separated list, and the default scope includes both project and global configs.
 
 ```text
 smode scan [--client all|claude|codex|antigravity|copilot|cursor|windsurf] [--scope all|project|global]

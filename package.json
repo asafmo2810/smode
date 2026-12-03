@@ -1,5 +1,5 @@
 {
-  "name": "smode",
+  "name": "@asafmo2810/smode",
   "version": "0.1.0",
   "description": "Automatic Code-Mode MCP wrapper with QuickJS WASM sandbox for Claude Code, Codex, Antigravity, and VS Code Copilot",
   "license": "MIT",
