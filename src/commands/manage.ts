@@ -9,13 +9,14 @@ import {
   discoverAllConfigs,
 } from "../adapters/index.js";
 import { parseJsonConfig } from "../adapters/json-adapter.js";
+import { normalizeToolPolicy } from "../policy.js";
 import {
   createBackup,
   getDefaultRegistryPath,
   loadRegistry,
   saveRegistry,
 } from "../registry.js";
-import { ClientName, ConfigScope, ManagedServerEntry, SmodeServerSpec } from "../types.js";
+import { ClientName, ConfigScope, ManagedServerEntry, SmodeServerSpec, ToolPolicy } from "../types.js";
 
 export interface ScanReportItem {
   config: DiscoveredConfig;
@@ -28,6 +29,7 @@ export interface EnableOptions {
   clients?: ClientName[];
   scopes?: ConfigScope[];
   exclude?: string[];
+  policy?: ToolPolicy;
   dryRun?: boolean;
   cwd?: string;
   homeDir?: string;
@@ -158,7 +160,14 @@ export async function enableSmode(opts: EnableOptions = {}): Promise<EnableActio
 
     const registryPath = getDefaultRegistryPath(scope, cwd, homeDir);
     const registry = await loadRegistry(registryPath, scope);
+    const normalizedPolicy = normalizeToolPolicy(opts.policy);
+    let registryPolicyUpdated = false;
+    if (normalizedPolicy && !opts.dryRun) {
+      registry.policy = normalizedPolicy;
+      registryPolicyUpdated = true;
+    }
 
+    let savedRegistryForScope = false;
     for (const cfg of existingConfigs) {
       const adapter = ADAPTERS[cfg.client];
       const smodeSpec = opts.smodeSpec ?? resolveDefaultSmodeSpec(registryPath, cfg.path);
@@ -194,6 +203,7 @@ export async function enableSmode(opts: EnableOptions = {}): Promise<EnableActio
         }
         // Make the wrapped entries recoverable before removing them from the client file.
         await saveRegistry(registryPath, registry);
+        savedRegistryForScope = true;
         await writeFile(cfg.path, applyRes.nextContent, "utf8");
         if (excluded.length > 0) {
           for (const [key] of excluded) delete registry.servers[key];
@@ -210,6 +220,10 @@ export async function enableSmode(opts: EnableOptions = {}): Promise<EnableActio
         backupPath,
         registryPath,
       });
+    }
+
+    if (registryPolicyUpdated && !savedRegistryForScope && Object.keys(registry.servers).length > 0) {
+      await saveRegistry(registryPath, registry);
     }
 
   }

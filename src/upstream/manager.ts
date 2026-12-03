@@ -4,7 +4,8 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
-import { UpstreamServerConfig } from "../types.js";
+import { evaluateToolPolicy, normalizeToolPolicy } from "../policy.js";
+import { ToolPolicy, UpstreamServerConfig } from "../types.js";
 
 export interface UpstreamToolAnnotations {
   title?: string;
@@ -75,6 +76,7 @@ export interface UpstreamManagerOptions {
   callTimeoutMs?: number;
   connectRetryCooldownMs?: number;
   onToolsChanged?: (server: string) => void;
+  policy?: ToolPolicy;
 }
 
 function sanitizeBase(raw: string): string {
@@ -231,11 +233,12 @@ export function unwrapMcpResult(result: unknown): { parsed: unknown; isError: bo
 }
 
 export class UpstreamManager {
-  private readonly configs: Record<string, UpstreamServerConfig>;
+  private configs: Record<string, UpstreamServerConfig>;
   private readonly connectTimeoutMs: number;
   private readonly callTimeoutMs: number;
   private readonly connectRetryCooldownMs: number;
   private readonly onToolsChanged?: (server: string) => void;
+  private policy?: ToolPolicy;
 
   private readonly clients = new Map<string, Client>();
   private readonly transports = new Map<Client, StdioClientTransport | SSEClientTransport | StreamableHTTPClientTransport>();
@@ -243,6 +246,7 @@ export class UpstreamManager {
   private readonly refreshingTools = new Map<string, Promise<void>>();
   private readonly failedConnectAt = new Map<string, number>();
   private closed = false;
+  private readonly rawToolsByServer = new Map<string, UpstreamToolInfo[]>();
   private readonly toolsByServer = new Map<string, UpstreamToolInfo[]>();
   private readonly statusByServer = new Map<string, ServerConnectionStatus>();
 
@@ -256,25 +260,134 @@ export class UpstreamManager {
     configs: Record<string, UpstreamServerConfig>,
     options: UpstreamManagerOptions = {},
   ) {
-    this.configs = configs;
+    this.configs = Object.assign(Object.create(null), configs);
     this.connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
     this.callTimeoutMs = options.callTimeoutMs ?? 30_000;
     this.connectRetryCooldownMs = options.connectRetryCooldownMs ?? 15_000;
     this.onToolsChanged = options.onToolsChanged;
+    this.policy = normalizeToolPolicy(options.policy);
 
-    const serverRawToJs = allocateUniqueIdentifiers(Object.keys(configs), ["call"]);
-    for (const [serverName, cfg] of Object.entries(configs)) {
+    this.rebuildServerMappings();
+  }
+
+  private rebuildServerMappings(): void {
+    this.serverJsToRaw.clear();
+    this.serverRawToJs.clear();
+    const serverRawToJs = allocateUniqueIdentifiers(Object.keys(this.configs), ["call"]);
+    for (const [serverName, cfg] of Object.entries(this.configs)) {
       const jsName = serverRawToJs.get(serverName) ?? sanitizeBase(serverName);
       this.serverJsToRaw.set(jsName, serverName);
       this.serverRawToJs.set(serverName, jsName);
-      this.statusByServer.set(serverName, {
-        name: serverName,
-        jsName,
-        transport: cfg.transport,
-        status: "idle",
-        toolCount: 0,
+      const existingStatus = this.statusByServer.get(serverName);
+      if (existingStatus) {
+        this.statusByServer.set(serverName, { ...existingStatus, jsName, transport: cfg.transport });
+      } else {
+        this.statusByServer.set(serverName, {
+          name: serverName,
+          jsName,
+          transport: cfg.transport,
+          status: "idle",
+          toolCount: 0,
+        });
+      }
+      // Keep jsServer in sync on cached tool entries.
+      for (const map of [this.rawToolsByServer, this.toolsByServer]) {
+        const list = map.get(serverName);
+        if (list) {
+          for (const t of list) t.jsServer = jsName;
+        }
+      }
+    }
+  }
+
+  getPolicy(): ToolPolicy | undefined {
+    return this.policy;
+  }
+
+  setPolicy(policy?: ToolPolicy): void {
+    this.policy = normalizeToolPolicy(policy);
+    for (const rawServer of this.rawToolsByServer.keys()) {
+      this.applyPolicyToServer(rawServer);
+    }
+  }
+
+  private applyPolicyToServer(rawServer: string): void {
+    const rawTools = this.rawToolsByServer.get(rawServer);
+    if (!rawTools) return;
+    const allowedTools = rawTools.filter((t) => evaluateToolPolicy(this.policy, t).allowed);
+    this.toolsByServer.set(rawServer, allowedTools);
+    const curStatus = this.statusByServer.get(rawServer);
+    if (curStatus) {
+      this.statusByServer.set(rawServer, {
+        ...curStatus,
+        toolCount: allowedTools.length,
       });
     }
+  }
+
+  async updateConfigs(
+    nextConfigs: Record<string, UpstreamServerConfig>,
+    nextPolicy?: ToolPolicy,
+  ): Promise<{ changed: boolean }> {
+    const normalizedNext: Record<string, UpstreamServerConfig> = Object.assign(
+      Object.create(null),
+      nextConfigs,
+    );
+    const prevNames = new Set(Object.keys(this.configs));
+    const nextNames = new Set(Object.keys(normalizedNext));
+
+    const toClose: string[] = [];
+    let configsChanged = false;
+
+    for (const name of prevNames) {
+      if (!nextNames.has(name)) {
+        toClose.push(name);
+        configsChanged = true;
+      } else if (JSON.stringify(this.configs[name]) !== JSON.stringify(normalizedNext[name])) {
+        toClose.push(name);
+        configsChanged = true;
+      }
+    }
+    for (const name of nextNames) {
+      if (!prevNames.has(name)) {
+        configsChanged = true;
+      }
+    }
+
+    const normalizedPolicy = normalizeToolPolicy(nextPolicy);
+    const policyChanged = JSON.stringify(this.policy ?? null) !== JSON.stringify(normalizedPolicy ?? null);
+
+    if (!configsChanged && !policyChanged) {
+      return { changed: false };
+    }
+
+    const clientsToClose: Client[] = [];
+    for (const name of toClose) {
+      const client = this.clients.get(name);
+      if (client) {
+        this.clients.delete(name);
+        clientsToClose.push(client);
+      }
+      this.rawToolsByServer.delete(name);
+      this.toolsByServer.delete(name);
+      this.toolJsToRaw.delete(name);
+      this.failedConnectAt.delete(name);
+      this.statusByServer.delete(name);
+    }
+
+    this.configs = normalizedNext;
+    this.rebuildServerMappings();
+
+    if (policyChanged) {
+      this.setPolicy(normalizedPolicy);
+    }
+
+    if (clientsToClose.length > 0) {
+      await Promise.allSettled(clientsToClose.map((c) => this.closeClient(c)));
+    }
+
+    this.onToolsChanged?.("*");
+    return { changed: true };
   }
 
   getServerMappings(): Array<{ raw: string; js: string }> {
@@ -343,7 +456,7 @@ export class UpstreamManager {
       };
     });
 
-    this.toolsByServer.set(rawServer, tools);
+    this.rawToolsByServer.set(rawServer, tools);
     this.toolJsToRaw.set(rawServer, toolMap);
     if (cfg) {
       this.statusByServer.set(rawServer, {
@@ -354,6 +467,7 @@ export class UpstreamManager {
         toolCount: tools.length,
       });
     }
+    this.applyPolicyToServer(rawServer);
     this.onToolsChanged?.(rawServer);
   }
 
@@ -466,6 +580,7 @@ export class UpstreamManager {
       return client;
     } catch (err) {
       this.clients.delete(rawServer);
+      this.rawToolsByServer.delete(rawServer);
       const hadTools = this.toolsByServer.delete(rawServer);
       this.toolJsToRaw.delete(rawServer);
       this.failedConnectAt.set(rawServer, Date.now());
@@ -563,6 +678,23 @@ export class UpstreamManager {
     const client = await this.ensureConnected(rawServer);
     signal?.throwIfAborted();
     const rawTool = this.resolveToolName(rawServer, toolNameOrJs);
+
+    if (this.policy) {
+      const jsServer = this.serverRawToJs.get(rawServer);
+      const rawToolMeta = this.rawToolsByServer.get(rawServer)?.find((t) => t.name === rawTool);
+      const policyCheck = evaluateToolPolicy(this.policy, {
+        server: rawServer,
+        jsServer,
+        name: rawTool,
+        jsName: rawToolMeta?.jsName,
+        annotations: rawToolMeta?.annotations,
+      });
+      if (!policyCheck.allowed) {
+        throw new Error(
+          `Tool "${rawServer}.${rawTool}" is blocked by smode policy (${policyCheck.reason ?? "denied"}).`,
+        );
+      }
+    }
 
     const raw = await client.callTool({ name: rawTool, arguments: args }, undefined, {
       signal,

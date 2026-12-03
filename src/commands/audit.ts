@@ -239,7 +239,7 @@ export async function runAudit(options: AuditOptions = {}): Promise<AuditReport>
       const registry = await loadRegistry(registryPath, scope);
       const entries = Object.values(registry.servers);
       for (const entry of entries) {
-        if (!clientSet.has(entry.sourceClient)) continue;
+        if (entry.sourceClient === "manual" || !clientSet.has(entry.sourceClient)) continue;
         smodeEnabled = true;
         addCandidate(entry.name, entry.config, entry.sourceClient, scope, true);
         const resolvedSource = path.resolve(entry.sourcePath);

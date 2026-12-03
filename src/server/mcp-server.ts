@@ -1,3 +1,4 @@
+import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -9,6 +10,7 @@ import {
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import { mergeToolPolicies } from "../policy.js";
 import { loadRegistry } from "../registry.js";
 import { executeInWorker } from "../sandbox/worker-executor.js";
 import {
@@ -16,7 +18,7 @@ import {
   safeRecordExecutionStats,
   safeRecordSearchStats,
 } from "../stats.js";
-import { UpstreamServerConfig } from "../types.js";
+import { ToolPolicy, UpstreamServerConfig } from "../types.js";
 import {
   buildServerCapabilitySummary,
   SearchDetail,
@@ -42,6 +44,8 @@ export interface SmodeServerOptions {
   hybridSearch?: HybridSearchOptions;
   statsPath?: string;
   disableStats?: boolean;
+  policy?: ToolPolicy;
+  watchRegistry?: boolean;
 }
 
 export const SEARCH_TOOL_DEF = {
@@ -112,20 +116,42 @@ export const EXECUTE_TOOL_DEF = {
   },
 } as const;
 
+async function loadRegistryConfigsAndPolicy(
+  registryPath: string,
+  sourceConfig?: string,
+  overridePolicy?: ToolPolicy,
+): Promise<{ configs: Record<string, UpstreamServerConfig>; policy?: ToolPolicy }> {
+  const reg = await loadRegistry(registryPath);
+  const configs: Record<string, UpstreamServerConfig> = Object.create(null);
+  const resolvedSource = sourceConfig && path.resolve(sourceConfig);
+  for (const [name, entry] of Object.entries(reg.servers)) {
+    const isManual = entry.sourceClient === "manual";
+    if (resolvedSource && !isManual && path.resolve(entry.sourcePath) !== resolvedSource) continue;
+    configs[resolvedSource && !isManual ? entry.name : name] = entry.config;
+  }
+  return {
+    configs,
+    policy: mergeToolPolicies(reg.policy, overridePolicy),
+  };
+}
+
 export async function createSmodeServer(options: SmodeServerOptions): Promise<{
   server: Server;
   upstream: UpstreamManager;
+  reloadRegistry: () => Promise<boolean>;
 }> {
   let configs: Record<string, UpstreamServerConfig> = Object.create(null);
+  let effectivePolicy = options.policy;
   if (options.servers) {
     configs = options.servers;
   } else if (options.registryPath) {
-    const reg = await loadRegistry(options.registryPath);
-    const sourceConfig = options.sourceConfig && path.resolve(options.sourceConfig);
-    for (const [name, entry] of Object.entries(reg.servers)) {
-      if (sourceConfig && path.resolve(entry.sourcePath) !== sourceConfig) continue;
-      configs[sourceConfig ? entry.name : name] = entry.config;
-    }
+    const loaded = await loadRegistryConfigsAndPolicy(
+      options.registryPath,
+      options.sourceConfig,
+      options.policy,
+    );
+    configs = loaded.configs;
+    effectivePolicy = loaded.policy;
   }
 
   const statsPath = options.disableStats
@@ -148,24 +174,93 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
   const upstream = new UpstreamManager(configs, {
     connectTimeoutMs: options.connectTimeoutMs,
     callTimeoutMs: options.callTimeoutMs,
+    policy: effectivePolicy,
     onToolsChanged: () => {
       cachedCapabilitySummary = null;
     },
   });
 
-  const serverMappings = upstream.getServerMappings();
+  const initialMappings = upstream.getServerMappings();
   const initialServerNames =
-    serverMappings.length > 0
-      ? `Wrapped MCP servers: ${serverMappings.map((m) => m.js).join(", ")}.`
+    initialMappings.length > 0
+      ? `Wrapped MCP servers: ${initialMappings.map((m) => m.js).join(", ")}.`
       : "No upstream MCP servers configured.";
 
   const server = new Server(
-    { name: "smode", version: "0.1.0" },
+    { name: "smode", version: "0.1.1" },
     {
-      capabilities: { tools: {}, resources: {}, prompts: {} },
+      capabilities: { tools: { listChanged: true }, resources: {}, prompts: {} },
       instructions: `smode wraps upstream MCP servers behind two tools: \`search\` and \`execute\`. ${initialServerNames} Always call \`search\` first to discover \`mcp.<server>.<tool>\` TypeScript signatures, then run JS/TS in \`execute\`.`,
     },
   );
+
+  let registryWatcher: FSWatcher | undefined;
+  let reloadTimer: NodeJS.Timeout | undefined;
+
+  const stopWatching = () => {
+    if (reloadTimer) {
+      clearTimeout(reloadTimer);
+      reloadTimer = undefined;
+    }
+    if (registryWatcher) {
+      try {
+        registryWatcher.close();
+      } catch {
+        // ignore close errors
+      }
+      registryWatcher = undefined;
+    }
+  };
+
+  const reloadRegistry = async (): Promise<boolean> => {
+    if (!options.registryPath || options.servers) return false;
+    try {
+      const loaded = await loadRegistryConfigsAndPolicy(
+        options.registryPath,
+        options.sourceConfig,
+        options.policy,
+      );
+      const { changed } = await upstream.updateConfigs(loaded.configs, loaded.policy);
+      if (changed) {
+        cachedCapabilitySummary = null;
+        try {
+          await server.sendToolListChanged();
+        } catch {
+          // Transport may not be connected yet.
+        }
+      }
+      return changed;
+    } catch {
+      return false;
+    }
+  };
+
+  if (options.registryPath && !options.servers && options.watchRegistry !== false) {
+    const dir = path.dirname(path.resolve(options.registryPath));
+    const targetFile = path.basename(options.registryPath);
+    try {
+      registryWatcher = watch(dir, { persistent: false }, (_eventType, filename) => {
+        if (filename && filename.toString() !== targetFile) return;
+        if (reloadTimer) clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => {
+          reloadTimer = undefined;
+          void reloadRegistry();
+        }, 120);
+        reloadTimer.unref?.();
+      });
+      registryWatcher.on("error", () => {
+        stopWatching();
+      });
+    } catch {
+      // Directory may not exist yet; skip watcher silently.
+    }
+  }
+
+  const origCloseAll = upstream.closeAll.bind(upstream);
+  upstream.closeAll = async () => {
+    stopWatching();
+    await origCloseAll();
+  };
 
   server.setRequestHandler(ListResourcesRequestSchema, async () => {
     const resources = await upstream.listAllResources();
@@ -186,7 +281,8 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
   });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    if (cachedCapabilitySummary === null && serverMappings.length > 0) {
+    const currentMappings = upstream.getServerMappings();
+    if (cachedCapabilitySummary === null && currentMappings.length > 0) {
       let raceTimer: NodeJS.Timeout | undefined;
       try {
         const res = await Promise.race([
@@ -208,8 +304,8 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
 
     const summaryBlock = cachedCapabilitySummary
       ? `\n\nWrapped MCP servers & capabilities:\n${cachedCapabilitySummary}`
-      : serverMappings.length > 0
-        ? `\n\nWrapped MCP servers: ${serverMappings.map((m) => m.js).join(", ")}`
+      : currentMappings.length > 0
+        ? `\n\nWrapped MCP servers: ${currentMappings.map((m) => m.js).join(", ")}`
         : "";
 
     return {
@@ -295,15 +391,19 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
         activeExecutions--;
       });
 
-      const missingReturnWarning =
-        execRes.ok && (execRes.result === undefined || execRes.result === null) && execRes.logs.length > 0
-          ? "Script returned null/undefined; end your code with 'return <value>' to return structured data."
-          : undefined;
+      const warnings: string[] = [];
+      if (execRes.ok && (execRes.result === undefined || execRes.result === null) && execRes.logs.length > 0) {
+        warnings.push("Script returned null/undefined; end your code with 'return <value>' to return structured data.");
+      }
+      if (execRes.truncated) {
+        warnings.push("Output exceeded the size limit and was truncated. Filter, map, or summarize large upstream responses inside execute() before returning.");
+      }
+      const warning = warnings.length > 0 ? warnings.join(" ") : undefined;
 
       const payload: Record<string, unknown> = {
         ok: execRes.ok,
         ...(execRes.ok ? { result: execRes.result ?? null } : { error: execRes.error }),
-        ...(missingReturnWarning ? { warning: missingReturnWarning } : {}),
+        ...(warning ? { warning } : {}),
         ...(execRes.logs.length > 0 ? { logs: execRes.logs } : {}),
         ...(execRes.truncated ? { truncated: true } : {}),
         _meta: {
@@ -357,7 +457,7 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
     };
   });
 
-  return { server, upstream };
+  return { server, upstream, reloadRegistry };
 }
 
 export async function runStdioSmodeServer(options: SmodeServerOptions): Promise<void> {

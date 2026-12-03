@@ -1,10 +1,15 @@
 #!/usr/bin/env node
+import { readFile } from "node:fs/promises";
 import os from "node:os";
 import { ALL_CLIENTS } from "./adapters/index.js";
 import { formatBenchmarkMarkdown } from "./bench/metrics.js";
 import { BenchMode, LiveProvider, runBenchmark, runRealWorldStackBenchmark } from "./bench/runner.js";
 import { formatAuditCard, formatAuditShareMarkdown, runAudit } from "./commands/audit.js";
+import { formatDoctorReport, runDoctor } from "./commands/doctor.js";
 import { disableSmode, enableSmode, scanConfigs } from "./commands/manage.js";
+import { addServerToRegistry, removeServerFromRegistry } from "./commands/registry-manage.js";
+import { runSandboxScript } from "./commands/run.js";
+import { normalizeToolPolicy } from "./policy.js";
 import { getDefaultRegistryPath, loadRegistry } from "./registry.js";
 import { runStdioSmodeServer } from "./server/mcp-server.js";
 import {
@@ -15,7 +20,7 @@ import {
   mergeStats,
   resetStats,
 } from "./stats.js";
-import { ClientName, ConfigScope } from "./types.js";
+import { ClientName, ConfigScope, ToolPolicy, UpstreamServerConfig } from "./types.js";
 
 function getFlagValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -27,8 +32,43 @@ function getFlagValue(args: string[], flag: string): string | undefined {
   return eq ? eq.slice(prefix.length) : undefined;
 }
 
+function getAllFlagValues(args: string[], flags: string[]): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") break;
+    if (flags.includes(arg) && i + 1 < args.length) {
+      values.push(args[i + 1]);
+      i += 1;
+      continue;
+    }
+    for (const f of flags) {
+      if (arg.startsWith(`${f}=`)) {
+        values.push(arg.slice(f.length + 1));
+      }
+    }
+  }
+  return values;
+}
+
 function hasFlag(args: string[], flag: string): boolean {
   return args.includes(flag);
+}
+
+function parseCsvFlag(args: string[], flag: string): string[] {
+  const raw = getFlagValue(args, flag);
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function parsePolicyFlags(args: string[]): ToolPolicy | undefined {
+  const readOnly = hasFlag(args, "--read-only");
+  const deny = parseCsvFlag(args, "--deny");
+  const allow = parseCsvFlag(args, "--allow");
+  return normalizeToolPolicy({ readOnly, deny, allow });
 }
 
 function parseClients(raw?: string): ClientName[] {
@@ -52,32 +92,46 @@ function parseScopes(raw?: string): ConfigScope[] {
   throw new Error(`Unknown scope "${raw}". Expected project, global, or all.`);
 }
 
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 function printHelp(): void {
   console.log(`smode — Automatic Code-Mode MCP Wrapper (search + QuickJS sandboxed execute)
 
 Usage:
   smode audit [--client all|${ALL_CLIENTS.join("|")}] [--scope all|project|global] [--timeout <ms>] [--json] [--markdown|--share] [--no-color]
+  smode doctor [--scope all|project|global] [--timeout <ms>] [--json]
   smode scan [--client all|${ALL_CLIENTS.join("|")}] [--scope all|project|global]
-  smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--dry-run]
+  smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--read-only] [--deny p1,p2] [--allow p1,p2] [--dry-run]
   smode disable [--client ...] [--scope all|project|global] [--dry-run]
+  smode add <name> [--scope project|global] [--transport stdio|http|sse] [--url <url>] [-H "Key: Value"] [-e KEY=VAL] [--cwd <dir>] [-- <cmd> [args...]]
+  smode remove <name> [--scope project|global]
+  smode run (<file.js>|-|--code "<code>") [--scope all|project|global] [--registry <path>] [--timeout <ms>] [--read-only] [--deny p1,p2] [--allow p1,p2]
   smode status [--scope all|project|global]
   smode stats [--scope all|project|global] [--json] [--markdown|--share] [--reset] [--no-color]
-  smode serve --registry <path> [--search-mode lexical|hybrid]
+  smode serve --registry <path> [--search-mode lexical|hybrid] [--read-only] [--deny p1,p2] [--allow p1,p2] [--no-watch]
   smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy|real-world] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
 
 Examples:
   smode audit
   smode audit --share
+  smode doctor
   smode scan
   smode enable --scope project --dry-run
-  smode enable --client claude,codex --scope global
+  smode enable --client claude,codex --scope global --read-only
+  smode add github -- npx -y @modelcontextprotocol/server-github
+  smode add docs --url https://mcp.example.com/mcp -H "Authorization: Bearer token"
+  smode run --code "return await mcp.github.list_issues({ repo: 'org/repo' })"
   smode disable --scope global
   smode stats
   smode bench --mode offline --scales 15,30,60,100
   smode bench --mode offline --preset heavy
   smode bench --preset real-world
-  smode bench --mode live --provider openai --preset small
-  smode bench --mode live --provider openai --models gpt-4o-mini,gpt-4o
 `);
 }
 
@@ -105,6 +159,8 @@ async function main(): Promise<void> {
       registryPath,
       sourceConfig: getFlagValue(args, "--source-config"),
       searchMode: modeRaw,
+      policy: parsePolicyFlags(args),
+      watchRegistry: !hasFlag(args, "--no-watch"),
     });
     return;
   }
@@ -156,6 +212,139 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === "doctor") {
+    const scopes = parseScopes(getFlagValue(args, "--scope"));
+    const timeoutRaw = getFlagValue(args, "--timeout");
+    const connectTimeoutMs = timeoutRaw !== undefined ? Number(timeoutRaw) : undefined;
+    if (connectTimeoutMs !== undefined && (!Number.isFinite(connectTimeoutMs) || connectTimeoutMs <= 0)) {
+      throw new Error(`Invalid --timeout "${timeoutRaw}". Expected a positive number of milliseconds.`);
+    }
+    const asJson = hasFlag(args, "--json");
+    const report = await runDoctor({ scopes, connectTimeoutMs });
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(formatDoctorReport(report));
+    }
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === "add") {
+    const name = args[1];
+    if (!name || name.startsWith("-")) {
+      throw new Error(
+        "Usage: smode add <name> [--scope project|global] [--url <url>] [--transport stdio|http|sse] [-H 'K: V'] [-e K=V] [-- <cmd> [args...]]",
+      );
+    }
+    const scopeRaw = getFlagValue(args, "--scope") ?? "project";
+    if (scopeRaw !== "project" && scopeRaw !== "global") {
+      throw new Error(`Invalid --scope "${scopeRaw}". Expected project or global.`);
+    }
+    const url = getFlagValue(args, "--url");
+    const transportRaw = getFlagValue(args, "--transport")?.toLowerCase();
+    const dashDashIdx = args.indexOf("--");
+    const cmdTokens = dashDashIdx !== -1 ? args.slice(dashDashIdx + 1) : [];
+
+    let config: UpstreamServerConfig;
+    if (url) {
+      const transport = transportRaw === "sse" ? "sse" : "http";
+      const headerList = getAllFlagValues(args, ["-H", "--header"]);
+      const headers: Record<string, string> = {};
+      for (const h of headerList) {
+        const sep = h.indexOf(":");
+        if (sep <= 0) {
+          throw new Error(`Invalid header "${h}". Expected "Key: Value".`);
+        }
+        headers[h.slice(0, sep).trim()] = h.slice(sep + 1).trim();
+      }
+      config = {
+        transport,
+        url,
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      };
+    } else if (cmdTokens.length > 0) {
+      const envList = getAllFlagValues(args, ["-e", "--env"]);
+      const env: Record<string, string> = {};
+      for (const e of envList) {
+        const sep = e.indexOf("=");
+        if (sep <= 0) {
+          throw new Error(`Invalid env "${e}". Expected "KEY=VALUE".`);
+        }
+        env[e.slice(0, sep).trim()] = e.slice(sep + 1);
+      }
+      const cwdVal = getFlagValue(args, "--cwd");
+      config = {
+        transport: "stdio",
+        command: cmdTokens[0],
+        ...(cmdTokens.length > 1 ? { args: cmdTokens.slice(1) } : {}),
+        ...(Object.keys(env).length > 0 ? { env } : {}),
+        ...(cwdVal ? { cwd: cwdVal } : {}),
+      };
+    } else {
+      throw new Error(
+        'Provide either --url <url> for a remote MCP server or "-- <command> [args...]" for a stdio MCP server.',
+      );
+    }
+
+    const res = await addServerToRegistry({ name, config, scope: scopeRaw });
+    console.log(
+      `${res.replaced ? "Updated" : "Added"} MCP server "${res.name}" (${res.transport}) in ${res.registryPath}`,
+    );
+    return;
+  }
+
+  if (cmd === "remove") {
+    const name = args[1];
+    if (!name || name.startsWith("-")) {
+      throw new Error("Usage: smode remove <name> [--scope project|global]");
+    }
+    const scopeRaw = getFlagValue(args, "--scope") ?? "project";
+    if (scopeRaw !== "project" && scopeRaw !== "global") {
+      throw new Error(`Invalid --scope "${scopeRaw}". Expected project or global.`);
+    }
+    const res = await removeServerFromRegistry({ name, scope: scopeRaw });
+    if (res.removed) {
+      console.log(`Removed MCP server "${res.name}" from ${res.registryPath}`);
+    } else {
+      console.log(`Server "${res.name}" was not found in ${res.registryPath}`);
+    }
+    return;
+  }
+
+  if (cmd === "run") {
+    const inlineCode = getFlagValue(args, "--code") ?? getFlagValue(args, "-c");
+    let code = inlineCode;
+    if (!code) {
+      const target = args[1];
+      if (!target || (target.startsWith("-") && target !== "-")) {
+        throw new Error(
+          'Usage: smode run (<file.js>|-|--code "<code>") [--scope all|project|global] [--registry <path>] [--timeout <ms>] [--read-only] [--deny ...] [--allow ...]',
+        );
+      }
+      code = target === "-" ? await readStdin() : await readFile(target, "utf8");
+    }
+    const registryPath = getFlagValue(args, "--registry");
+    const scopes = parseScopes(getFlagValue(args, "--scope"));
+    const timeoutRaw = getFlagValue(args, "--timeout");
+    const timeoutMs = timeoutRaw !== undefined ? Number(timeoutRaw) : undefined;
+    if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+      throw new Error(`Invalid --timeout "${timeoutRaw}". Expected a positive number of milliseconds.`);
+    }
+    const policy = parsePolicyFlags(args);
+    const res = await runSandboxScript({ code, scopes, registryPath, policy, timeoutMs });
+    if (res.logs.length > 0) {
+      for (const line of res.logs) process.stderr.write(`${line}\n`);
+    }
+    if (!res.ok) {
+      process.stderr.write(`Error: ${res.error ?? "execution failed"}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(JSON.stringify(res.result ?? null, null, 2));
+    return;
+  }
+
   if (cmd === "enable") {
     const clients = parseClients(getFlagValue(args, "--client"));
     const scopes = parseScopes(getFlagValue(args, "--scope"));
@@ -163,9 +352,10 @@ async function main(): Promise<void> {
     const exclude = excludeRaw
       ? excludeRaw.split(",").map((s) => s.trim()).filter(Boolean)
       : [];
+    const policy = parsePolicyFlags(args);
     const dryRun = hasFlag(args, "--dry-run");
 
-    const actions = await enableSmode({ clients, scopes, exclude, dryRun });
+    const actions = await enableSmode({ clients, scopes, exclude, policy, dryRun });
     if (actions.length === 0) {
       console.log("No matching MCP configurations needed changes.");
       return;
@@ -215,6 +405,13 @@ async function main(): Promise<void> {
       const reg = await loadRegistry(regPath, scope);
       const entries = Object.entries(reg.servers);
       console.log(`[${scope}] registry: ${regPath}`);
+      if (reg.policy) {
+        const parts: string[] = [];
+        if (reg.policy.readOnly) parts.push("readOnly");
+        if (reg.policy.deny?.length) parts.push(`deny=[${reg.policy.deny.join(", ")}]`);
+        if (reg.policy.allow?.length) parts.push(`allow=[${reg.policy.allow.join(", ")}]`);
+        if (parts.length > 0) console.log(`  policy: ${parts.join(" ")}`);
+      }
       if (entries.length === 0) {
         console.log("  (no wrapped servers)\n");
         continue;
