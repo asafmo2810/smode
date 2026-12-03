@@ -3,7 +3,7 @@ import os from "node:os";
 import { performance } from "node:perf_hooks";
 import { getDefaultRegistryPath, loadRegistry } from "../registry.js";
 import { executeInWorker } from "../sandbox/worker-executor.js";
-import { getDefaultStatsPath, loadStats } from "../stats.js";
+import { getDefaultStatsPath, readStatsFile } from "../stats.js";
 import { ConfigScope, ToolPolicy, UpstreamServerConfig } from "../types.js";
 import { UpstreamManager } from "../upstream/manager.js";
 
@@ -167,21 +167,21 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
     }
 
     const statsPath = getDefaultStatsPath(scope, cwd, homeDir);
-    if (await fileExists(statsPath)) {
-      try {
-        const stats = await loadStats(statsPath);
+    try {
+      const stats = await readStatsFile(statsPath);
+      if (stats) {
         checks.push({
           name: `Stats (${scope})`,
           status: "ok",
           detail: `${stats.totalExecutions} execution(s) recorded (${statsPath})`,
         });
-      } catch (err) {
-        checks.push({
-          name: `Stats (${scope})`,
-          status: "warn",
-          detail: `unreadable stats file ${statsPath}: ${err instanceof Error ? err.message : String(err)}`,
-        });
       }
+    } catch (err) {
+      checks.push({
+        name: `Stats (${scope})`,
+        status: "warn",
+        detail: `unreadable stats file ${statsPath}: ${err instanceof Error ? err.message : String(err)}`,
+      });
     }
   }
 

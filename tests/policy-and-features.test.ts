@@ -1,20 +1,25 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatDoctorReport, runDoctor } from "../dist/commands/doctor.js";
-import { enableSmode } from "../src/commands/manage.js";
+import { disableSmode, enableSmode } from "../src/commands/manage.js";
 import { addServerToRegistry, removeServerFromRegistry } from "../src/commands/registry-manage.js";
 import { runSandboxScript } from "../dist/commands/run.js";
 import { evaluateToolPolicy, mergeToolPolicies } from "../src/policy.js";
 import { getDefaultRegistryPath, loadRegistry } from "../src/registry.js";
 import { createSmodeServer } from "../dist/server/mcp-server.js";
 import { UpstreamManager } from "../src/upstream/manager.js";
+import type { ClientName, ConfigScope } from "../src/types.js";
 
 const thisDir = path.dirname(fileURLToPath(import.meta.url));
+const cliPath = path.resolve(thisDir, "..", "dist", "cli.js");
+const runCli = promisify(execFile);
 const mockServerPath = path.resolve(thisDir, "..", "dist", "bench", "mock-mcp-server.js");
 
 const tempDirs: string[] = [];
@@ -32,13 +37,13 @@ afterEach(async () => {
 });
 
 describe("ToolPolicy evaluation", () => {
-  it("blocks destructiveHint=true and readOnlyHint=false under readOnly policy", () => {
+  it("requires readOnlyHint=true and blocks destructive tools under readOnly policy", () => {
     const policy = { readOnly: true };
     expect(
       evaluateToolPolicy(policy, {
         server: "github",
         name: "delete_repo",
-        annotations: { destructiveHint: true },
+        annotations: { readOnlyHint: true, destructiveHint: true },
       }).allowed,
     ).toBe(false);
 
@@ -63,7 +68,7 @@ describe("ToolPolicy evaluation", () => {
         server: "github",
         name: "unannotated_tool",
       }).allowed,
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it("supports glob deny and allow rules (qualified and unqualified, case-insensitive)", () => {
@@ -88,6 +93,17 @@ describe("ToolPolicy evaluation", () => {
       readOnly: true,
       deny: ["github.delete_*", "supabase.drop_*"],
     });
+  });
+  it("requires a tool to match each allowlist when policies are combined", () => {
+    const registryPolicy = { allow: ["mock.list_*", "mock.search_*"] };
+    const scopePolicy = { allow: ["mock.list_*", "mock.get_*"] };
+    const cliPolicy = { allow: ["mock.list_items", "mock.get_items"] };
+    const combined = mergeToolPolicies(mergeToolPolicies(registryPolicy, scopePolicy), cliPolicy);
+
+    for (const name of ["list_items", "list_users", "search_items", "get_items"]) {
+      expect(evaluateToolPolicy(combined, { server: "mock", name }).allowed, name)
+        .toBe(name === "list_items");
+    }
   });
 });
 
@@ -184,6 +200,74 @@ describe("smode add, remove, enable policy, and hot-reload", () => {
     }
   });
 
+  it("discards pending connections for servers replaced by a reload", async () => {
+    let markStarted!: () => void;
+    let finishOldConnect!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const oldConnect = new Promise<void>((resolve) => { finishOldConnect = resolve; });
+    const connect = vi.spyOn(Client.prototype, "connect").mockImplementationOnce(() => {
+      markStarted();
+      return oldConnect;
+    });
+    const upstream = new UpstreamManager({
+      mock: { transport: "stdio", command: process.execPath, args: [mockServerPath, "--tool-count", "6"] },
+    });
+
+    try {
+      const first = upstream.ensureConnected("mock");
+      const invalidated = expect(first).rejects.toThrow(/configuration changed/i);
+      await started;
+      await upstream.updateConfigs({
+        mock: { transport: "stdio", command: process.execPath, args: [mockServerPath, "--tool-count", "8"] },
+      });
+      const { tools } = await upstream.discoverAllTools("mock");
+      expect(tools).toHaveLength(8);
+      finishOldConnect();
+      await invalidated;
+      expect((await upstream.discoverAllTools("mock")).tools).toHaveLength(8);
+    } finally {
+      finishOldConnect();
+      await upstream.closeAll();
+      connect.mockRestore();
+    }
+  });
+
+  it("leaves wrapped server entries available for disable after add or remove", async () => {
+    const cwd = await makeTempDir("smode-restore-proj-");
+    const homeDir = await makeTempDir("smode-restore-home-");
+    const configPath = path.join(cwd, ".mcp.json");
+    const original = { mcpServers: { demo: { command: "original-mcp" } } };
+    const options = { clients: ["claude"] as ClientName[], scopes: ["project"] as ConfigScope[], cwd, homeDir };
+    await writeFile(configPath, JSON.stringify(original));
+    await enableSmode(options);
+
+    await expect(addServerToRegistry({
+      cwd,
+      homeDir,
+      name: "demo",
+      config: { transport: "stdio", command: "replacement-mcp" },
+    })).rejects.toThrow(/cannot replace wrapped/i);
+
+    await expect(removeServerFromRegistry({ cwd, homeDir, name: "demo" }))
+      .rejects.toThrow(/cannot remove wrapped/i);
+
+    await disableSmode(options);
+    expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual(original);
+  });
+
+  it("preserves options belonging to the child command after add's separator", async () => {
+    const cwd = await makeTempDir("smode-add-cli-");
+    const childArgs = ["mock.mjs", "--url", "https://example.invalid", "--scope", "child", "--cwd", "child"];
+    await runCli(process.execPath, [cliPath, "add", "demo", "--", process.execPath, ...childArgs], { cwd });
+
+    const registry = await loadRegistry(getDefaultRegistryPath("project", cwd));
+    expect(registry.servers.demo.config).toEqual({
+      transport: "stdio",
+      command: process.execPath,
+      args: childArgs,
+    });
+  });
+
   it("persists ToolPolicy when enabling smode", async () => {
     const projectDir = await makeTempDir("smode-pol-proj-");
     const homeDir = await makeTempDir("smode-pol-home-");
@@ -277,6 +361,20 @@ describe("smode run and smode doctor", () => {
 
     const formatted = formatDoctorReport(report);
     expect(formatted).toContain("Overall: HEALTHY");
+  });
+
+  it("warns when doctor reads malformed stats", async () => {
+    const cwd = await makeTempDir("smode-doc-malformed-");
+    const homeDir = await makeTempDir("smode-doc-home-");
+    await mkdir(path.join(cwd, ".smode"));
+    await writeFile(path.join(cwd, ".smode", "stats.json"), "{broken-json");
+
+    const report = await runDoctor({ scopes: ["project"], cwd, homeDir });
+    expect(report.checks).toContainEqual({
+      name: "Stats (project)",
+      status: "warn",
+      detail: expect.stringContaining("unreadable stats file"),
+    });
   });
 
   it("emits truncation warning in execute response when output exceeds cap", async () => {

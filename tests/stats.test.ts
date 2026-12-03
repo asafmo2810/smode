@@ -1,6 +1,8 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createEmptyStats,
@@ -256,6 +258,37 @@ describe("recording executions and searches", () => {
     expect(final.totalUpstreamCalls).toBe(5);
     expect(final.batchedExecutions).toBe(2);
     expect(final.byServer.github.calls).toBe(5);
+  });
+
+  it("keeps every stats increment written by separate processes", async () => {
+    const dir = await makeTempDir();
+    const statsPath = path.join(dir, "stats.json");
+    const statsModuleUrl = new URL("../dist/stats.js", import.meta.url).href;
+    const worker = `
+      import { recordSearchStats } from ${JSON.stringify(statsModuleUrl)};
+      for (let index = 0; index < 25; index++) await recordSearchStats(process.argv[1]);
+    `;
+    const runNode = promisify(execFile);
+    await Promise.all(Array.from({ length: 4 }, () =>
+      runNode(process.execPath, ["--input-type=module", "-e", worker, statsPath]),
+    ));
+
+    expect((await loadStats(statsPath)).totalSearchCalls).toBe(100);
+    expect(await readdir(dir)).toEqual(["stats.json"]);
+  });
+
+  it("can reset after the process holding the stats lock has exited", async () => {
+    const dir = await makeTempDir();
+    const statsPath = path.join(dir, "stats.json");
+    await recordSearchStats(statsPath);
+    const { stdout } = await promisify(execFile)(process.execPath, ["-p", "process.pid"]);
+    const lockPath = `${statsPath}.lock`;
+    await mkdir(lockPath);
+    await writeFile(path.join(lockPath, `pid-${stdout.trim()}-dead`), "");
+
+    await resetStats(statsPath);
+
+    expect(await readdir(dir)).toEqual([]);
   });
 
   it("swallows filesystem errors in safeRecord helpers", async () => {

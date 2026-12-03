@@ -60,14 +60,17 @@ export function normalizeToolPolicy(policy?: ToolPolicy): ToolPolicy | undefined
   if (!policy) return undefined;
   const readOnly = Boolean(policy.readOnly);
   const deny = (policy.deny ?? []).map((p) => p.trim()).filter(Boolean);
-  const allow = (policy.allow ?? []).map((p) => p.trim()).filter(Boolean);
-  if (!readOnly && deny.length === 0 && allow.length === 0) {
+  const [allow, ...additionalAllowlists] = [policy.allow ?? [], ...(policy.additionalAllowlists ?? [])]
+    .map((list) => list.map((pattern) => pattern.trim()).filter(Boolean))
+    .filter((list) => list.length > 0);
+  if (!readOnly && deny.length === 0 && !allow) {
     return undefined;
   }
   return {
     ...(readOnly ? { readOnly: true } : {}),
     ...(deny.length > 0 ? { deny } : {}),
-    ...(allow.length > 0 ? { allow } : {}),
+    ...(allow ? { allow } : {}),
+    ...(additionalAllowlists.length > 0 ? { additionalAllowlists } : {}),
   };
 }
 
@@ -77,9 +80,13 @@ export function mergeToolPolicies(base?: ToolPolicy, override?: ToolPolicy): Too
   if (!b && !o) return undefined;
   const readOnly = Boolean(b?.readOnly || o?.readOnly);
   const deny = Array.from(new Set([...(b?.deny ?? []), ...(o?.deny ?? [])]));
-  // If override specifies an allowlist, it narrows; otherwise inherit base allowlist.
-  const allow = o?.allow && o.allow.length > 0 ? o.allow : b?.allow ?? [];
-  return normalizeToolPolicy({ readOnly, deny, allow });
+  const additionalAllowlists = [
+    b?.allow ?? [],
+    ...(b?.additionalAllowlists ?? []),
+    o?.allow ?? [],
+    ...(o?.additionalAllowlists ?? []),
+  ];
+  return normalizeToolPolicy({ readOnly, deny, additionalAllowlists });
 }
 
 export function evaluateToolPolicy(
@@ -96,10 +103,10 @@ export function evaluateToolPolicy(
         reason: "blocked by readOnly policy (tool is annotated destructiveHint=true)",
       };
     }
-    if (tool.annotations?.readOnlyHint === false) {
+    if (tool.annotations?.readOnlyHint !== true) {
       return {
         allowed: false,
-        reason: "blocked by readOnly policy (tool is annotated readOnlyHint=false)",
+        reason: "blocked by readOnly policy (tool lacks readOnlyHint=true)",
       };
     }
   }
@@ -115,14 +122,14 @@ export function evaluateToolPolicy(
     }
   }
 
-  if (normalized.allow && normalized.allow.length > 0) {
-    const matched = normalized.allow.some((pattern) => matchToolGlob(pattern, tool));
-    if (!matched) {
-      return {
-        allowed: false,
-        reason: "did not match any allow rule",
-      };
-    }
+  const allowlists = normalized.allow
+    ? [normalized.allow, ...(normalized.additionalAllowlists ?? [])]
+    : [];
+  if (!allowlists.every((list) => list.some((pattern) => matchToolGlob(pattern, tool)))) {
+    return {
+      allowed: false,
+      reason: "did not match every applicable allowlist",
+    };
   }
 
   return { allowed: true };

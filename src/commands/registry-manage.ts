@@ -47,7 +47,10 @@ export async function addServerToRegistry(opts: AddServerOptions): Promise<AddSe
   const registryPath = opts.registryPath ?? getDefaultRegistryPath(scope, cwd, homeDir);
 
   const registry = await loadRegistry(registryPath, scope);
-  const replaced = Object.hasOwn(registry.servers, name);
+  const existing = registry.servers[name];
+  if (existing && existing.sourceClient !== "manual") {
+    throw new Error(`Cannot replace wrapped MCP server "${name}". Run smode disable to restore its client configuration first.`);
+  }
   registry.servers[name] = {
     name,
     config: opts.config,
@@ -61,7 +64,7 @@ export async function addServerToRegistry(opts: AddServerOptions): Promise<AddSe
   return {
     name,
     registryPath,
-    replaced,
+    replaced: Boolean(existing),
     transport: opts.config.transport,
   };
 }
@@ -78,8 +81,12 @@ export async function removeServerFromRegistry(opts: RemoveServerOptions): Promi
   const registryPath = opts.registryPath ?? getDefaultRegistryPath(scope, cwd, homeDir);
 
   const registry = await loadRegistry(registryPath, scope);
-  if (!Object.hasOwn(registry.servers, name)) {
+  const existing = registry.servers[name];
+  if (!existing) {
     return { name, registryPath, removed: false };
+  }
+  if (existing.sourceClient !== "manual") {
+    throw new Error(`Cannot remove wrapped MCP server "${name}". Run smode disable to restore its client configuration first.`);
   }
 
   delete registry.servers[name];

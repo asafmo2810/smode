@@ -26,9 +26,10 @@ export async function runSandboxScript(opts: RunScriptOptions): Promise<SandboxE
   const cwd = opts.cwd ?? process.cwd();
   const homeDir = opts.homeDir ?? os.homedir();
   const configs: Record<string, UpstreamServerConfig> = Object.create(null);
-  let effectivePolicy = opts.policy;
+  let effectivePolicy: ToolPolicy | undefined;
 
   if (opts.servers) {
+    effectivePolicy = opts.policy;
     Object.assign(configs, opts.servers);
   } else if (opts.registryPath) {
     const reg = await loadRegistry(opts.registryPath);

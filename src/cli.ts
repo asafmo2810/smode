@@ -237,19 +237,20 @@ async function main(): Promise<void> {
         "Usage: smode add <name> [--scope project|global] [--url <url>] [--transport stdio|http|sse] [-H 'K: V'] [-e K=V] [-- <cmd> [args...]]",
       );
     }
-    const scopeRaw = getFlagValue(args, "--scope") ?? "project";
+    const dashDashIdx = args.indexOf("--");
+    const addOptions = dashDashIdx === -1 ? args : args.slice(0, dashDashIdx);
+    const cmdTokens = dashDashIdx === -1 ? [] : args.slice(dashDashIdx + 1);
+    const scopeRaw = getFlagValue(addOptions, "--scope") ?? "project";
     if (scopeRaw !== "project" && scopeRaw !== "global") {
       throw new Error(`Invalid --scope "${scopeRaw}". Expected project or global.`);
     }
-    const url = getFlagValue(args, "--url");
-    const transportRaw = getFlagValue(args, "--transport")?.toLowerCase();
-    const dashDashIdx = args.indexOf("--");
-    const cmdTokens = dashDashIdx !== -1 ? args.slice(dashDashIdx + 1) : [];
+    const url = getFlagValue(addOptions, "--url");
+    const transportRaw = getFlagValue(addOptions, "--transport")?.toLowerCase();
 
     let config: UpstreamServerConfig;
     if (url) {
       const transport = transportRaw === "sse" ? "sse" : "http";
-      const headerList = getAllFlagValues(args, ["-H", "--header"]);
+      const headerList = getAllFlagValues(addOptions, ["-H", "--header"]);
       const headers: Record<string, string> = {};
       for (const h of headerList) {
         const sep = h.indexOf(":");
@@ -264,7 +265,7 @@ async function main(): Promise<void> {
         ...(Object.keys(headers).length > 0 ? { headers } : {}),
       };
     } else if (cmdTokens.length > 0) {
-      const envList = getAllFlagValues(args, ["-e", "--env"]);
+      const envList = getAllFlagValues(addOptions, ["-e", "--env"]);
       const env: Record<string, string> = {};
       for (const e of envList) {
         const sep = e.indexOf("=");
@@ -273,7 +274,7 @@ async function main(): Promise<void> {
         }
         env[e.slice(0, sep).trim()] = e.slice(sep + 1);
       }
-      const cwdVal = getFlagValue(args, "--cwd");
+      const cwdVal = getFlagValue(addOptions, "--cwd");
       config = {
         transport: "stdio",
         command: cmdTokens[0],

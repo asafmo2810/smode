@@ -141,6 +141,10 @@ smode serve --registry <path> [--search-mode lexical|hybrid] [--read-only] [--de
 smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy|real-world] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
 ```
 
+`smode add` and `smode remove` manage manually registered servers. To restore a server wrapped by `smode enable`, use `smode disable`. For a stdio server, put smode options before `--` and the server command and its arguments after it.
+
+`--read-only` requires upstream tools to declare `readOnlyHint: true`. When registry and command-line policies are combined, a tool must match each configured allowlist. With `smode run --scope all`, both registry allowlists apply.
+
 ```bash
 smode audit --share
 smode doctor

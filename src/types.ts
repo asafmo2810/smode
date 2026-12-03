@@ -24,12 +24,14 @@ export type UpstreamServerConfig = (StdioUpstreamConfig | RemoteUpstreamConfig) 
 };
 
 export interface ToolPolicy {
-  /** Block upstream tools annotated as destructive or explicitly non-read-only. */
+  /** Require an explicit read-only annotation and block destructive tools. */
   readOnly?: boolean;
   /** Glob patterns (e.g. "github.delete_*", "*.drop_*") of tools to block. */
   deny?: string[];
   /** Optional allowlist of glob patterns; when non-empty, only matching tools are permitted. */
   allow?: string[];
+  /** Additional allowlists from combined policies. A tool must match each list. */
+  additionalAllowlists?: string[][];
 }
 
 export interface ManagedServerEntry {

@@ -242,7 +242,7 @@ export class UpstreamManager {
 
   private readonly clients = new Map<string, Client>();
   private readonly transports = new Map<Client, StdioClientTransport | SSEClientTransport | StreamableHTTPClientTransport>();
-  private readonly connecting = new Map<string, Promise<Client>>();
+  private readonly connecting = new Map<string, { client: Client; promise: Promise<Client> }>();
   private readonly refreshingTools = new Map<string, Promise<void>>();
   private readonly failedConnectAt = new Map<string, number>();
   private closed = false;
@@ -361,13 +361,15 @@ export class UpstreamManager {
       return { changed: false };
     }
 
-    const clientsToClose: Client[] = [];
+    const clientsToClose = new Set<Client>();
     for (const name of toClose) {
       const client = this.clients.get(name);
-      if (client) {
-        this.clients.delete(name);
-        clientsToClose.push(client);
-      }
+      if (client) clientsToClose.add(client);
+      const pending = this.connecting.get(name);
+      if (pending) clientsToClose.add(pending.client);
+      this.clients.delete(name);
+      this.connecting.delete(name);
+      this.refreshingTools.delete(name);
       this.rawToolsByServer.delete(name);
       this.toolsByServer.delete(name);
       this.toolJsToRaw.delete(name);
@@ -382,9 +384,7 @@ export class UpstreamManager {
       this.setPolicy(normalizedPolicy);
     }
 
-    if (clientsToClose.length > 0) {
-      await Promise.allSettled(clientsToClose.map((c) => this.closeClient(c)));
-    }
+    await Promise.allSettled(Array.from(clientsToClose, (client) => this.closeClient(client)));
 
     this.onToolsChanged?.("*");
     return { changed: true };
@@ -420,8 +420,6 @@ export class UpstreamManager {
   }
 
   private async refreshServerTools(rawServer: string, client: Client): Promise<void> {
-    const cfg = this.configs[rawServer];
-    const jsServer = this.serverRawToJs.get(rawServer) ?? sanitizeBase(rawServer);
     const listRes = await withTimeout(
       client.listTools(),
       this.connectTimeoutMs,
@@ -430,6 +428,8 @@ export class UpstreamManager {
 
     if (this.closed || this.clients.get(rawServer) !== client) return;
 
+    const cfg = this.configs[rawServer];
+    const jsServer = this.serverRawToJs.get(rawServer) ?? sanitizeBase(rawServer);
     const rawTools = listRes.tools ?? [];
     const rawToJs = allocateUniqueIdentifiers(rawTools.map((t) => t.name));
     const toolMap = new Map<string, string>();
@@ -478,26 +478,36 @@ export class UpstreamManager {
       throw new Error(`Unknown upstream MCP server: ${serverName}`);
     }
 
+    const inflight = this.connecting.get(rawServer);
+    if (inflight) return inflight.promise;
+
     const existing = this.clients.get(rawServer);
     if (existing) return existing;
 
-    const inflight = this.connecting.get(rawServer);
-    if (inflight) return inflight;
-
-    const connectPromise = this.connectServer(rawServer).finally(() => {
-      this.connecting.delete(rawServer);
-    });
-    this.connecting.set(rawServer, connectPromise);
-    return connectPromise;
-  }
-
-  private async connectServer(rawServer: string): Promise<Client> {
-    const cfg = this.configs[rawServer];
-    const jsServer = this.serverRawToJs.get(rawServer) ?? sanitizeBase(rawServer);
     const client = new Client(
       { name: "smode-upstream-client", version: "0.1.0" },
       { capabilities: {} },
     );
+    const promise = Promise.resolve()
+      .then(() => this.connectServer(rawServer, client))
+      .finally(() => {
+        if (this.connecting.get(rawServer)?.client === client) {
+          this.connecting.delete(rawServer);
+        }
+      });
+    this.connecting.set(rawServer, { client, promise });
+    return promise;
+  }
+
+  private async connectServer(rawServer: string, client: Client): Promise<Client> {
+    const assertCurrentConnection = () => {
+      if (this.closed) throw new Error("Upstream MCP connections are closed.");
+      if (this.connecting.get(rawServer)?.client !== client) {
+        throw new Error(`Configuration changed while connecting to MCP "${rawServer}".`);
+      }
+    };
+    assertCurrentConnection();
+    const cfg = this.configs[rawServer];
 
     try {
       let transport;
@@ -571,30 +581,34 @@ export class UpstreamManager {
         `Connecting to MCP "${rawServer}"`,
       );
 
-      if (this.closed) throw new Error("Upstream MCP connections are closed.");
+      assertCurrentConnection();
       this.clients.set(rawServer, client);
       this.failedConnectAt.delete(rawServer);
       await this.refreshServerTools(rawServer, client);
-      if (this.closed) throw new Error("Upstream MCP connections are closed.");
+      assertCurrentConnection();
+      if (this.clients.get(rawServer) !== client) {
+        throw new Error(`MCP "${rawServer}" disconnected while loading its tools.`);
+      }
 
       return client;
     } catch (err) {
-      this.clients.delete(rawServer);
-      this.rawToolsByServer.delete(rawServer);
-      const hadTools = this.toolsByServer.delete(rawServer);
-      this.toolJsToRaw.delete(rawServer);
-      this.failedConnectAt.set(rawServer, Date.now());
-      const message = err instanceof Error ? err.message : String(err);
-      this.statusByServer.set(rawServer, {
-        name: rawServer,
-        jsName: jsServer,
-        transport: cfg.transport,
-        status: "error",
-        toolCount: 0,
-        error: message,
-      });
-      if (hadTools) {
-        this.onToolsChanged?.(rawServer);
+      if (!this.closed && this.connecting.get(rawServer)?.client === client) {
+        this.clients.delete(rawServer);
+        this.rawToolsByServer.delete(rawServer);
+        const hadTools = this.toolsByServer.delete(rawServer);
+        this.toolJsToRaw.delete(rawServer);
+        this.failedConnectAt.set(rawServer, Date.now());
+        this.statusByServer.set(rawServer, {
+          name: rawServer,
+          jsName: this.serverRawToJs.get(rawServer) ?? sanitizeBase(rawServer),
+          transport: cfg.transport,
+          status: "error",
+          toolCount: 0,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        if (hadTools) {
+          this.onToolsChanged?.(rawServer);
+        }
       }
       try {
         await this.closeClient(client);
@@ -677,6 +691,9 @@ export class UpstreamManager {
     }
     const client = await this.ensureConnected(rawServer);
     signal?.throwIfAborted();
+    if (this.clients.get(rawServer) !== client) {
+      throw new Error(`Connection to MCP "${rawServer}" changed. Retry the tool call.`);
+    }
     const rawTool = this.resolveToolName(rawServer, toolNameOrJs);
 
     if (this.policy) {

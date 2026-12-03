@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { getSmodeDir } from "./registry.js";
 import type { ConfigScope } from "./types.js";
 
@@ -47,14 +48,17 @@ export interface FormatStatsCardOptions {
 }
 
 const DISALLOWED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const STATS_LOCK_TIMEOUT_MS = 5_000;
+const STATS_LOCK_RETRY_MS = 15;
 
-// Serialize in-process read-modify-write updates per stats file path to avoid self-clobbering.
+// Queue writes within each process before competing with other processes for the file lock.
 const writeQueues = new Map<string, Promise<unknown>>();
 
 function enqueuePathWrite<T>(statsPath: string, fn: () => Promise<T>): Promise<T> {
   const key = path.resolve(statsPath);
   const prev = writeQueues.get(key) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
+  const write = () => withStatsLock(key, fn);
+  const next = prev.then(write, write);
   const tracked = next.then(
     () => undefined,
     () => undefined,
@@ -66,6 +70,75 @@ function enqueuePathWrite<T>(statsPath: string, fn: () => Promise<T>): Promise<T
     }
   });
   return next;
+}
+
+async function removeEmptyLock(lockPath: string): Promise<void> {
+  try {
+    await rmdir(lockPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+  }
+}
+
+async function recoverStatsLock(lockPath: string): Promise<void> {
+  let owners: string[];
+  try {
+    owners = await readdir(lockPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+
+  if (owners.length === 1) {
+    const pid = /^pid-([1-9][0-9]*)-[a-f0-9-]+$/.exec(owners[0])?.[1];
+    if (!pid) return;
+    try {
+      process.kill(Number(pid), 0);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return;
+    }
+    await rm(path.join(lockPath, owners[0]), { force: true });
+  }
+
+  // A new owner arrives with its own marker already present, so rmdir cannot remove its lock.
+  await removeEmptyLock(lockPath);
+}
+
+async function withStatsLock<T>(statsPath: string, write: () => Promise<T>): Promise<T> {
+  const lockPath = `${statsPath}.lock`;
+  await mkdir(path.dirname(statsPath), { recursive: true, mode: 0o700 });
+  const candidatePath = await mkdtemp(`${lockPath}-`, { encoding: "utf8" });
+  const owner = `pid-${process.pid}-${randomUUID()}`;
+  try {
+    await writeFile(path.join(candidatePath, owner), "", { mode: 0o600 });
+    const deadline = performance.now() + STATS_LOCK_TIMEOUT_MS;
+    while (true) {
+      try {
+        // A populated directory cannot be replaced by another writer's rename.
+        await rename(candidatePath, lockPath);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "EEXIST" && code !== "ENOTEMPTY" && code !== "EPERM" && code !== "EACCES") {
+          throw error;
+        }
+        await recoverStatsLock(lockPath);
+        if (performance.now() >= deadline) throw new Error(`Timed out waiting for stats lock: ${lockPath}`);
+        await delay(STATS_LOCK_RETRY_MS);
+      }
+    }
+
+    try {
+      return await write();
+    } finally {
+      await rm(path.join(lockPath, owner), { force: true });
+      await removeEmptyLock(lockPath);
+    }
+  } finally {
+    await rm(candidatePath, { recursive: true, force: true });
+  }
 }
 
 function toNonNegativeNumber(value: unknown): number {
@@ -145,39 +218,51 @@ export function createEmptyStats(now = new Date().toISOString()): SmodeStats {
   };
 }
 
-export async function loadStats(statsPath: string): Promise<SmodeStats> {
+export async function readStatsFile(statsPath: string): Promise<SmodeStats | undefined> {
   const now = new Date().toISOString();
+  let raw: string;
   try {
-    const raw = await readFile(statsPath, "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return createEmptyStats(now);
-    }
-    const obj = parsed as Record<string, unknown>;
-    const firstSeenAt = isValidIsoDate(obj.firstSeenAt) ? obj.firstSeenAt : now;
-    const lastUpdatedAt = isValidIsoDate(obj.lastUpdatedAt) ? obj.lastUpdatedAt : firstSeenAt;
+    raw = await readFile(statsPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const parsed = JSON.parse(raw) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Expected a JSON object in the stats file.");
+  }
+  const obj = parsed as Record<string, unknown>;
+  const firstSeenAt = isValidIsoDate(obj.firstSeenAt) ? obj.firstSeenAt : now;
+  const lastUpdatedAt = isValidIsoDate(obj.lastUpdatedAt) ? obj.lastUpdatedAt : firstSeenAt;
 
-    return {
-      version: 1,
-      firstSeenAt,
-      lastUpdatedAt,
-      totalExecutions: toNonNegativeNumber(obj.totalExecutions),
-      totalSearchCalls: toNonNegativeNumber(obj.totalSearchCalls),
-      totalUpstreamCalls: toNonNegativeNumber(obj.totalUpstreamCalls),
-      batchedExecutions: toNonNegativeNumber(obj.batchedExecutions),
-      totalUpstreamRawBytes: toNonNegativeNumber(obj.totalUpstreamRawBytes),
-      totalReturnedBytes: toNonNegativeNumber(obj.totalReturnedBytes),
-      estimatedTokensSaved: toNonNegativeNumber(obj.estimatedTokensSaved),
-      byServer: normalizeServerMap(obj.byServer),
-    };
+  return {
+    version: 1,
+    firstSeenAt,
+    lastUpdatedAt,
+    totalExecutions: toNonNegativeNumber(obj.totalExecutions),
+    totalSearchCalls: toNonNegativeNumber(obj.totalSearchCalls),
+    totalUpstreamCalls: toNonNegativeNumber(obj.totalUpstreamCalls),
+    batchedExecutions: toNonNegativeNumber(obj.batchedExecutions),
+    totalUpstreamRawBytes: toNonNegativeNumber(obj.totalUpstreamRawBytes),
+    totalReturnedBytes: toNonNegativeNumber(obj.totalReturnedBytes),
+    estimatedTokensSaved: toNonNegativeNumber(obj.estimatedTokensSaved),
+    byServer: normalizeServerMap(obj.byServer),
+  };
+}
+
+export async function loadStats(statsPath: string): Promise<SmodeStats> {
+  try {
+    return (await readStatsFile(statsPath)) ?? createEmptyStats();
   } catch {
-    return createEmptyStats(now);
+    return createEmptyStats();
   }
 }
 
-export async function saveStats(statsPath: string, stats: SmodeStats): Promise<void> {
-  const dir = path.dirname(statsPath);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+export function saveStats(statsPath: string, stats: SmodeStats): Promise<void> {
+  return enqueuePathWrite(statsPath, () => writeStatsFile(statsPath, stats));
+}
+
+async function writeStatsFile(statsPath: string, stats: SmodeStats): Promise<void> {
   const now = new Date().toISOString();
   const next: SmodeStats = {
     version: 1,
@@ -248,7 +333,7 @@ export async function recordExecutionStats(
       byServer,
     };
 
-    await saveStats(statsPath, next);
+    await writeStatsFile(statsPath, next);
     return next;
   });
 }
@@ -275,7 +360,7 @@ export async function recordSearchStats(statsPath: string): Promise<SmodeStats> 
       lastUpdatedAt: now,
       totalSearchCalls: current.totalSearchCalls + 1,
     };
-    await saveStats(statsPath, next);
+    await writeStatsFile(statsPath, next);
     return next;
   });
 }
