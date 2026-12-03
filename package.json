@@ -6,7 +6,7 @@
   "type": "module",
   "mcpName": "io.github.asafmo2810/smode",
   "bin": {
-    "smode": "./dist/cli.js"
+    "smode": "dist/cli.js"
   },
   "main": "./dist/cli.js",
   "files": [
