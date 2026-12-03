@@ -11,6 +11,11 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { loadRegistry } from "../registry.js";
 import { executeInWorker } from "../sandbox/worker-executor.js";
+import {
+  resolveStatsPathFromRegistry,
+  safeRecordExecutionStats,
+  safeRecordSearchStats,
+} from "../stats.js";
 import { UpstreamServerConfig } from "../types.js";
 import {
   buildServerCapabilitySummary,
@@ -35,6 +40,8 @@ export interface SmodeServerOptions {
   callTimeoutMs?: number;
   searchMode?: SearchMode;
   hybridSearch?: HybridSearchOptions;
+  statsPath?: string;
+  disableStats?: boolean;
 }
 
 export const SEARCH_TOOL_DEF = {
@@ -120,6 +127,10 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
       configs[sourceConfig ? entry.name : name] = entry.config;
     }
   }
+
+  const statsPath = options.disableStats
+    ? undefined
+    : options.statsPath ?? (options.registryPath ? resolveStatsPathFromRegistry(options.registryPath) : undefined);
 
   let cachedCapabilitySummary: string | null = null;
   let cachedEnvEmbedder: SemanticEmbedder | undefined | null = null;
@@ -255,6 +266,10 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
           ).text
         : searchToolCatalog(tools, statuses, searchQuery);
 
+      if (statsPath) {
+        void safeRecordSearchStats(statsPath);
+      }
+
       return {
         content: [{ type: "text", text: output }],
       };
@@ -301,9 +316,33 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
         },
       };
 
+      const serializedPayload = JSON.stringify(payload);
+      if (statsPath) {
+        const perServer: Record<string, { calls: number; rawBytes: number; returnedBytes?: number; errors?: number }> =
+          Object.create(null);
+        for (const detail of execRes.metrics.toolCallDetails) {
+          const entry = perServer[detail.server] ?? { calls: 0, rawBytes: 0, errors: 0 };
+          entry.calls += 1;
+          if (!detail.ok) entry.errors = (entry.errors ?? 0) + 1;
+          perServer[detail.server] = entry;
+        }
+        const totalCalls = execRes.metrics.toolCallsCount;
+        if (totalCalls > 0) {
+          for (const entry of Object.values(perServer)) {
+            entry.rawBytes = Math.round((execRes.metrics.upstreamRawBytes * entry.calls) / totalCalls);
+          }
+        }
+        void safeRecordExecutionStats(statsPath, {
+          upstreamCalls: execRes.metrics.toolCallsCount,
+          upstreamRawBytes: execRes.metrics.upstreamRawBytes,
+          returnedBytes: Buffer.byteLength(serializedPayload, "utf8"),
+          perServer,
+        });
+      }
+
       return {
         isError: !execRes.ok,
-        content: [{ type: "text", text: JSON.stringify(payload) }, ...(execRes.multimodal ?? [])],
+        content: [{ type: "text", text: serializedPayload }, ...(execRes.multimodal ?? [])],
       };
     }
 

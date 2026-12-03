@@ -3,9 +3,18 @@ import os from "node:os";
 import { ALL_CLIENTS } from "./adapters/index.js";
 import { formatBenchmarkMarkdown } from "./bench/metrics.js";
 import { BenchMode, LiveProvider, runBenchmark, runRealWorldStackBenchmark } from "./bench/runner.js";
+import { formatAuditCard, formatAuditShareMarkdown, runAudit } from "./commands/audit.js";
 import { disableSmode, enableSmode, scanConfigs } from "./commands/manage.js";
 import { getDefaultRegistryPath, loadRegistry } from "./registry.js";
 import { runStdioSmodeServer } from "./server/mcp-server.js";
+import {
+  formatStatsCard,
+  formatStatsShareMarkdown,
+  getDefaultStatsPath,
+  loadStats,
+  mergeStats,
+  resetStats,
+} from "./stats.js";
 import { ClientName, ConfigScope } from "./types.js";
 
 function getFlagValue(args: string[], flag: string): string | undefined {
@@ -47,18 +56,23 @@ function printHelp(): void {
   console.log(`smode — Automatic Code-Mode MCP Wrapper (search + QuickJS sandboxed execute)
 
 Usage:
+  smode audit [--client all|${ALL_CLIENTS.join("|")}] [--scope all|project|global] [--timeout <ms>] [--json] [--markdown|--share] [--no-color]
   smode scan [--client all|${ALL_CLIENTS.join("|")}] [--scope all|project|global]
   smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--dry-run]
   smode disable [--client ...] [--scope all|project|global] [--dry-run]
   smode status [--scope all|project|global]
+  smode stats [--scope all|project|global] [--json] [--markdown|--share] [--reset] [--no-color]
   smode serve --registry <path> [--search-mode lexical|hybrid]
   smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy|real-world] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
 
 Examples:
+  smode audit
+  smode audit --share
   smode scan
   smode enable --scope project --dry-run
   smode enable --client claude,codex --scope global
   smode disable --scope global
+  smode stats
   smode bench --mode offline --scales 15,30,60,100
   smode bench --mode offline --preset heavy
   smode bench --preset real-world
@@ -92,6 +106,29 @@ async function main(): Promise<void> {
       sourceConfig: getFlagValue(args, "--source-config"),
       searchMode: modeRaw,
     });
+    return;
+  }
+
+  if (cmd === "audit") {
+    const clients = parseClients(getFlagValue(args, "--client"));
+    const scopes = parseScopes(getFlagValue(args, "--scope"));
+    const timeoutRaw = getFlagValue(args, "--timeout");
+    const connectTimeoutMs = timeoutRaw !== undefined ? Number(timeoutRaw) : undefined;
+    if (connectTimeoutMs !== undefined && (!Number.isFinite(connectTimeoutMs) || connectTimeoutMs <= 0)) {
+      throw new Error(`Invalid --timeout "${timeoutRaw}". Expected a positive number of milliseconds.`);
+    }
+    const asJson = hasFlag(args, "--json");
+    const asShare = hasFlag(args, "--share") || hasFlag(args, "--markdown");
+    const noColor = hasFlag(args, "--no-color") || Boolean(process.env.NO_COLOR) || !process.stdout.isTTY;
+
+    const report = await runAudit({ clients, scopes, connectTimeoutMs });
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else if (asShare) {
+      console.log(formatAuditShareMarkdown(report));
+    } else {
+      console.log(formatAuditCard(report, { color: !noColor }));
+    }
     return;
   }
 
@@ -188,6 +225,35 @@ async function main(): Promise<void> {
         );
       }
       console.log("");
+    }
+    return;
+  }
+
+  if (cmd === "stats") {
+    const scopeArg = getFlagValue(args, "--scope");
+    const scopes = parseScopes(scopeArg);
+    const shouldReset = hasFlag(args, "--reset");
+    const asJson = hasFlag(args, "--json");
+    const asShare = hasFlag(args, "--share") || hasFlag(args, "--markdown");
+    const noColor = hasFlag(args, "--no-color") || Boolean(process.env.NO_COLOR) || !process.stdout.isTTY;
+
+    const paths = scopes.map((scope) => getDefaultStatsPath(scope, process.cwd(), os.homedir()));
+    if (shouldReset) {
+      await Promise.all(paths.map((p) => resetStats(p)));
+      console.log(`Reset smode stats for scope: ${scopeArg ?? "all"}`);
+      return;
+    }
+
+    const loaded = await Promise.all(paths.map((p) => loadStats(p)));
+    const combined = mergeStats(loaded);
+    const scopeLabel = scopes.length === 2 ? "project + global" : scopes[0];
+
+    if (asJson) {
+      console.log(JSON.stringify(combined, null, 2));
+    } else if (asShare) {
+      console.log(formatStatsShareMarkdown(combined));
+    } else {
+      console.log(formatStatsCard(combined, { color: !noColor, scopeLabel }));
     }
     return;
   }

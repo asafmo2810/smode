@@ -17,8 +17,8 @@ Requires **Node.js 22 or newer**.
 
 ```bash
 npm install -g @asafmo2810/smode
-# or run directly without a global install:
-npx @asafmo2810/smode scan
+# or run a read-only token-tax audit directly without a global install:
+npx @asafmo2810/smode audit
 ```
 
 Verify the installation:
@@ -38,12 +38,13 @@ npm install && npm run build && npm link
 ## Quickstart
 
 ```bash
-smode scan                      # Discover MCP servers across Claude, Codex, Antigravity, Copilot, Cursor, Windsurf
+smode audit                     # Measure your real MCP tool count & schema token tax (read-only)
 smode enable --dry-run          # Preview config backup & wrapping without writing changes
 smode enable                    # Wrap servers behind search + execute (undo anytime: smode disable)
+smode stats                     # Track cumulative payload compression & tokens saved locally
 ```
 
-Reload your MCP client after enabling or disabling. Add `--scope project` to limit the change to the current workspace. The dry run lists the servers to be wrapped and the registry path. Running without `--dry-run` creates the backup and prints its path.
+Reload your MCP client after enabling or disabling. Add `--scope project` to limit the change to the current workspace. Use `--share` on `smode audit` or `smode stats` for a compact summary card. The dry run lists the servers to be wrapped and the registry path. Running without `--dry-run` creates the backup and prints its path.
 
 ## Live Blind Agent Benchmark
 
@@ -126,18 +127,22 @@ Generated entries use absolute paths to Node and the installed CLI, so GUI clien
 Use `npx @asafmo2810/smode` in place of `smode` if the CLI is not on your PATH. `--client` accepts a comma-separated list, and the default scope includes both project and global configs.
 
 ```text
+smode audit [--client all|claude|codex|antigravity|copilot|cursor|windsurf] [--scope all|project|global] [--timeout <ms>] [--json] [--markdown|--share] [--no-color]
 smode scan [--client all|claude|codex|antigravity|copilot|cursor|windsurf] [--scope all|project|global]
 smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--dry-run]
 smode disable [--client ...] [--scope all|project|global] [--dry-run]
 smode status [--scope all|project|global]
+smode stats [--scope all|project|global] [--json] [--markdown|--share] [--reset] [--no-color]
 smode serve --registry <path> [--search-mode lexical|hybrid]
 smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy|real-world] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
 ```
 
 ```bash
+smode audit --share
 smode enable --scope project --dry-run
 smode enable --client claude,codex --scope global
 smode disable --scope global
+smode stats
 smode bench --mode offline --preset heavy
 ```
 
