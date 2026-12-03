@@ -17,8 +17,8 @@ Requires **Node.js 22 or newer**.
 
 ```bash
 npm install -g @asafmo2810/smode
-# or run directly without a global install:
-npx @asafmo2810/smode scan
+# or run a read-only token-tax audit directly without a global install:
+npx @asafmo2810/smode audit
 ```
 
 Verify the installation:
@@ -38,12 +38,13 @@ npm install && npm run build && npm link
 ## Quickstart
 
 ```bash
-smode scan                      # Discover MCP servers across Claude, Codex, Antigravity, Copilot, Cursor, Windsurf
+smode audit                     # Measure your real MCP tool count & schema token tax (read-only)
 smode enable --dry-run          # Preview config backup & wrapping without writing changes
 smode enable                    # Wrap servers behind search + execute (undo anytime: smode disable)
+smode stats                     # Track cumulative payload compression & tokens saved locally
 ```
 
-Reload your MCP client after enabling or disabling. Add `--scope project` to limit the change to the current workspace. The dry run lists the servers to be wrapped and the registry path. Running without `--dry-run` creates the backup and prints its path.
+Reload your MCP client after enabling or disabling. Add `--scope project` to limit the change to the current workspace. Use `--share` on `smode audit` or `smode stats` for a compact summary card. The dry run lists the servers to be wrapped and the registry path. Running without `--dry-run` creates the backup and prints its path.
 
 ## Live Blind Agent Benchmark
 
@@ -95,7 +96,7 @@ Tool Search saves context by loading schemas on demand. `smode` also keeps raw i
 > **Use one Code Mode layer.** Turn off Claude Code’s `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` before using `smode` in the same session. Claude Code’s regular MCP Tool Search can stay enabled.
 
 > [!IMPORTANT]
-> **Security.** QuickJS WASM isolates the generated script from direct filesystem, network, and environment access. Wrapped upstream tools still run with their configured credentials and privileges. Keep high-privilege servers under direct client control with `smode enable --exclude server-name`. Claude Code’s `alwaysLoad` keeps the gateway tools visible alongside native Tool Search. See [SECURITY.md](https://github.com/asafmo2810/smode/blob/main/SECURITY.md).
+> **Security.** QuickJS WASM isolates the generated script from direct filesystem, network, and environment access. Wrapped upstream tools still run with their configured credentials and privileges. Keep high-privilege servers under direct client control with `smode enable --exclude server-name`, or enforce tool-level governance with `--read-only`, `--deny "github.delete_*,*.drop_*"`, or `--allow`. Claude Code’s `alwaysLoad` keeps the gateway tools visible alongside native Tool Search. See [SECURITY.md](https://github.com/asafmo2810/smode/blob/main/SECURITY.md).
 
 ## Supported Clients & Config Paths
 
@@ -112,7 +113,7 @@ For other stdio MCP clients, register `smode serve --registry <path>` manually w
 
 ## How It Works
 
-When enabled, `smode` backs up each changed config under `.smode/backups/` for that scope, moves the selected server entries into `.smode/registry.json`, and registers a stdio gateway for the client.
+When enabled, `smode` backs up each changed config under `.smode/backups/` for that scope, moves the selected server entries into `.smode/registry.json`, and registers a stdio gateway for the client. Running gateways hot-reload `.smode/registry.json` automatically when you add, remove, or update servers or policies.
 
 Generated entries use absolute paths to Node and the installed CLI, so GUI clients can start smode without a shell PATH. Run `smode enable` again if you move the installation or change the Node binary.
 
@@ -126,18 +127,33 @@ Generated entries use absolute paths to Node and the installed CLI, so GUI clien
 Use `npx @asafmo2810/smode` in place of `smode` if the CLI is not on your PATH. `--client` accepts a comma-separated list, and the default scope includes both project and global configs.
 
 ```text
+smode audit [--client all|claude|codex|antigravity|copilot|cursor|windsurf] [--scope all|project|global] [--timeout <ms>] [--json] [--markdown|--share] [--no-color]
+smode doctor [--scope all|project|global] [--timeout <ms>] [--json]
 smode scan [--client all|claude|codex|antigravity|copilot|cursor|windsurf] [--scope all|project|global]
-smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--dry-run]
+smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--read-only] [--deny p1,p2] [--allow p1,p2] [--dry-run]
 smode disable [--client ...] [--scope all|project|global] [--dry-run]
+smode add <name> [--scope project|global] [--transport stdio|http|sse] [--url <url>] [-H "Key: Value"] [-e KEY=VAL] [--cwd <dir>] [-- <cmd> [args...]]
+smode remove <name> [--scope project|global]
+smode run (<file.js>|-|--code "<code>") [--scope all|project|global] [--registry <path>] [--timeout <ms>] [--read-only] [--deny p1,p2] [--allow p1,p2]
 smode status [--scope all|project|global]
-smode serve --registry <path> [--search-mode lexical|hybrid]
+smode stats [--scope all|project|global] [--json] [--markdown|--share] [--reset] [--no-color]
+smode serve --registry <path> [--search-mode lexical|hybrid] [--read-only] [--deny p1,p2] [--allow p1,p2] [--no-watch]
 smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy|real-world] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
 ```
 
+`smode add` and `smode remove` manage manually registered servers. To restore a server wrapped by `smode enable`, use `smode disable`. For a stdio server, put smode options before `--` and the server command and its arguments after it.
+
+`--read-only` requires upstream tools to declare `readOnlyHint: true`. When registry and command-line policies are combined, a tool must match each configured allowlist. With `smode run --scope all`, both registry allowlists apply.
+
 ```bash
+smode audit --share
+smode doctor
 smode enable --scope project --dry-run
-smode enable --client claude,codex --scope global
+smode enable --client claude,codex --scope global --read-only --deny "github.delete_*"
+smode add github -- npx -y @modelcontextprotocol/server-github
+smode run --code "return await mcp.github.list_issues({ repo: 'org/repo' })"
 smode disable --scope global
+smode stats
 smode bench --mode offline --preset heavy
 ```
 

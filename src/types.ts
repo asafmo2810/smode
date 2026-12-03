@@ -23,10 +23,21 @@ export type UpstreamServerConfig = (StdioUpstreamConfig | RemoteUpstreamConfig) 
   raw?: Record<string, unknown>;
 };
 
+export interface ToolPolicy {
+  /** Require an explicit read-only annotation and block destructive tools. */
+  readOnly?: boolean;
+  /** Glob patterns (e.g. "github.delete_*", "*.drop_*") of tools to block. */
+  deny?: string[];
+  /** Optional allowlist of glob patterns; when non-empty, only matching tools are permitted. */
+  allow?: string[];
+  /** Additional allowlists from combined policies. A tool must match each list. */
+  additionalAllowlists?: string[][];
+}
+
 export interface ManagedServerEntry {
   name: string;
   config: UpstreamServerConfig;
-  sourceClient: ClientName;
+  sourceClient: ClientName | "manual";
   sourcePath: string;
   sourceKey: string;
   addedAt: string;
@@ -45,6 +56,7 @@ export interface SmodeRegistry {
   updatedAt: string;
   servers: Record<string, ManagedServerEntry>;
   backups: BackupRecord[];
+  policy?: ToolPolicy;
 }
 
 export interface SmodeServerSpec {
