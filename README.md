@@ -2,23 +2,23 @@
 
 Wrap all your MCP servers behind 2 QuickJS WASM tools (`search` + `execute`). Cut live agent context by 92.6%, compress intermediate payloads 315x, and bypass 100-tool client caps—reversible in one command.
 
-[![npm version](https://img.shields.io/npm/v/smode)](https://www.npmjs.com/package/smode)
-[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![npm version](https://img.shields.io/npm/v/%40asafmo2810%2Fsmode)](https://www.npmjs.com/package/@asafmo2810/smode)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue)](https://github.com/asafmo2810/smode/blob/main/LICENSE)
 [![Node ≥ 22](https://img.shields.io/badge/node-%3E%3D%2022-brightgreen)](https://nodejs.org/)
 [![GitHub Actions CI](https://img.shields.io/github/actions/workflow/status/asafmo2810/smode/ci.yml?label=CI)](https://github.com/asafmo2810/smode/actions/workflows/ci.yml)
 
-![smode terminal demo](docs/demo.gif)
+![smode terminal demo](https://raw.githubusercontent.com/asafmo2810/smode/main/docs/demo.gif)
 
 ## Installation
 
 Requires **Node.js 22 or newer**.
 
-### Install from source
+### Install via npm
 
 ```bash
-git clone https://github.com/asafmo2810/smode.git
-cd smode
-npm install && npm run build && npm link
+npm install -g @asafmo2810/smode
+# or run directly without a global install:
+npx @asafmo2810/smode scan
 ```
 
 Verify the installation:
@@ -27,12 +27,12 @@ Verify the installation:
 smode --help
 ```
 
-### Install via npm (once published)
+### Install from source
 
 ```bash
-npm install -g @asafmo2810/smode
-# or run directly without a global install:
-npx @asafmo2810/smode scan
+git clone https://github.com/asafmo2810/smode.git
+cd smode
+npm install && npm run build && npm link
 ```
 
 ## Quickstart
@@ -95,7 +95,7 @@ Tool Search saves context by loading schemas on demand. `smode` also keeps raw i
 > **Use one Code Mode layer.** Turn off Claude Code’s `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` before using `smode` in the same session. Claude Code’s regular MCP Tool Search can stay enabled.
 
 > [!IMPORTANT]
-> **Security.** QuickJS WASM isolates the generated script from direct filesystem, network, and environment access. Wrapped upstream tools still run with their configured credentials and privileges. Keep high-privilege servers under direct client control with `smode enable --exclude server-name`. Claude Code’s `alwaysLoad` keeps the gateway tools visible alongside native Tool Search. See [SECURITY.md](SECURITY.md).
+> **Security.** QuickJS WASM isolates the generated script from direct filesystem, network, and environment access. Wrapped upstream tools still run with their configured credentials and privileges. Keep high-privilege servers under direct client control with `smode enable --exclude server-name`. Claude Code’s `alwaysLoad` keeps the gateway tools visible alongside native Tool Search. See [SECURITY.md](https://github.com/asafmo2810/smode/blob/main/SECURITY.md).
 
 ## Supported Clients & Config Paths
 
@@ -149,4 +149,4 @@ npm run typecheck
 npm test
 ```
 
-Browse open [issues](https://github.com/asafmo2810/smode/issues) or run `npm run bench`, `npm run bench:heavy`, and `npm run bench:search` to explore the benchmarks.
+Browse open [issues](https://github.com/asafmo2810/smode/issues) or run `npm run bench` and `npm run bench:heavy` to explore the benchmarks.
