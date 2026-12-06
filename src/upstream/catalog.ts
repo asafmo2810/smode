@@ -1,6 +1,7 @@
 import { ServerConnectionStatus, UpstreamToolInfo } from "./manager.js";
+import { buildServerTocSummary, formatServerToc } from "./toc.js";
 
-export type SearchDetail = "summary" | "signatures" | "schema";
+export type SearchDetail = "summary" | "toc" | "signatures" | "schema";
 
 export interface SearchQuery {
   query?: string;
@@ -891,102 +892,18 @@ function scoreDocBm25F(
   return finalScore;
 }
 
-const GENERIC_VERBS = new Set([
-  "list",
-  "get",
-  "create",
-  "update",
-  "delete",
-  "sync",
-  "export",
-  "validate",
-  "search",
-  "fetch",
-  "find",
-  "set",
-  "add",
-  "remove",
-  "run",
-  "check",
-  "tool",
-  "tools",
-  "data",
-  "info",
-  "item",
-  "items",
-]);
-
 /**
- * Builds a compact, high-level domain capability summary per wrapped MCP server
- * (~10-15 tokens per server) for injection into MCP `instructions` and `search` description.
- * Uses TF-IDF distinctive terms across servers when multiple servers are present.
+ * Builds a compact, grouped Table-of-Contents capability summary per wrapped MCP server
+ * for injection into MCP `instructions` and `search` description.
+ * Groups tools by entity/parameter clusters, folds CRUD verbs, and explicitly surfaces
+ * general-purpose escape-hatch primitives (e.g., `execute_sql`, `evaluate_script`).
  */
 export function buildServerCapabilitySummary(
   tools: UpstreamToolInfo[],
   statuses: ServerConnectionStatus[],
-  maxCharsPerServer = 120,
+  maxCharsPerServer?: number,
 ): string {
-  if (statuses.length === 0) return "";
-
-  // Collect per-server term frequencies first so we can compute cross-server DF
-  const perServerFreq = new Map<string, Map<string, number>>();
-  const serverDf = new Map<string, number>();
-
-  for (const s of statuses) {
-    const serverTools = tools.filter((t) => t.server === s.name);
-    const freq = new Map<string, number>();
-    for (const t of serverTools) {
-      const nameParts = splitCodeIdentifiers(t.name)
-        .toLowerCase()
-        .split(/[^a-z0-9]+/)
-        .filter((w) => w.length > 2 && !GENERIC_VERBS.has(w) && !/^\d+$/.test(w));
-      const seenInTool = new Set<string>();
-      for (const p of nameParts) {
-        if (seenInTool.has(p)) continue;
-        seenInTool.add(p);
-        freq.set(p, (freq.get(p) ?? 0) + 1);
-      }
-    }
-    perServerFreq.set(s.name, freq);
-    for (const word of freq.keys()) {
-      serverDf.set(word, (serverDf.get(word) ?? 0) + 1);
-    }
-  }
-
-  const activeServers = Math.max(1, statuses.filter((s) => (perServerFreq.get(s.name)?.size ?? 0) > 0).length);
-  const lines: string[] = [];
-
-  for (const s of statuses) {
-    const serverTools = tools.filter((t) => t.server === s.name);
-    if (serverTools.length === 0) {
-      lines.push(`- ${s.jsName} (${s.status})`);
-      continue;
-    }
-
-    const freq = perServerFreq.get(s.name) ?? new Map<string, number>();
-    const topTopics = Array.from(freq.entries())
-      .map(([word, count]) => {
-        // TF-IDF across servers when >=2 servers exist; plain TF for single-server catalogs
-        const idfWeight =
-          activeServers > 1 ? Math.log(1 + activeServers / (serverDf.get(word) ?? 1)) : 1;
-        return { word, score: count * idfWeight };
-      })
-      .sort((a, b) => b.score - a.score || a.word.localeCompare(b.word))
-      .map((item) => item.word);
-
-    let topicStr = "";
-    for (const word of topTopics) {
-      const next = topicStr ? `${topicStr}, ${word}` : word;
-      if (next.length > maxCharsPerServer) break;
-      topicStr = next;
-    }
-
-    lines.push(
-      `- ${s.jsName} (${serverTools.length} tools): ${topicStr || serverTools.slice(0, 5).map((t) => t.jsName).join(", ")}`,
-    );
-  }
-
-  return lines.join("\n");
+  return buildServerTocSummary(tools, statuses, maxCharsPerServer);
 }
 
 export function applyServerDiversityDecay(
@@ -1112,6 +1029,10 @@ export function formatSearchMatches(
     );
   }
 
+  if (detail === "toc" && !rawQuery && !query.regex) {
+    return formatServerToc(allTools, statuses, { server: query.server });
+  }
+
   if (detail === "summary" && !rawQuery && !query.server && !query.regex && offset === 0) {
     lines.push(`Servers (${statuses.length}):`);
     for (const s of statuses) {
@@ -1148,26 +1069,29 @@ export function formatSearchMatches(
           const desc = t.description ? ` — ${t.description.replace(/\s+/g, " ").slice(0, 140)}` : "";
           lines.push(`- mcp.${t.jsServer}.${t.jsName}${formatAnnotationTag(t)}${desc}`);
         }
-        lines.push(`Showing server overview across ${allTools.length} tools:`);
+        lines.push(`Showing server overview across ${allTools.length} tools (use detail="toc" to browse a full server TOC):`);
       } else {
         lines.push(
-          `No direct matches for "${label}" across ${allTools.length} tools. Showing server overview (try broader terms or detail="summary"):`,
+          `No direct matches for "${label}" across ${allTools.length} tools. Showing server overview (try broader terms, detail="toc", or detail="summary"):`,
         );
       }
     }
     for (const s of statuses) {
-      const sample = allTools
-        .filter((t) => t.server === s.name)
-        .slice(0, 10)
-        .map((t) => t.jsName);
-      if (sample.length > 0) {
-        const more = s.toolCount > sample.length ? `, +${s.toolCount - sample.length} more` : "";
-        lines.push(`- ${s.jsName} (${s.toolCount} tools): ${sample.join(", ")}${more}`);
+      const serverTools = allTools.filter((t) => t.server === s.name);
+      if (serverTools.length > 0) {
+        lines.push(buildServerTocSummary(serverTools, [s]));
       } else {
         lines.push(`- ${s.jsName} (${s.status}, ${s.toolCount} tools)`);
       }
     }
     return lines.join("\n");
+  }
+
+  if (detail === "toc") {
+    const matchedTools = scored.map((item) => item.tool);
+    const matchedServers = new Set(matchedTools.map((t) => t.server));
+    const matchedStatuses = statuses.filter((s) => matchedServers.has(s.name));
+    return formatServerToc(matchedTools, matchedStatuses, { server: query.server });
   }
 
   const limited = scored.slice(offset, offset + limit).map((item) => item.tool);
