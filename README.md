@@ -116,10 +116,32 @@ When enabled, `smode` backs up each changed config under `.smode/backups/` for t
 
 Generated entries use absolute paths to Node and the installed CLI, so GUI clients can start smode without a shell PATH. Run `smode enable` again if you move the installation or change the Node binary.
 
-1. **`search`** finds wrapped tools by keyword, regex, server, or grouped Table of Contents. The `search` description automatically includes a compact **Tier 1 TOC** per wrapped server (folding CRUD verbs and surfacing general-purpose primitives like `execute_sql` or `evaluate_script` for problem reductions). Call `search` with `detail="toc"` (and optional `server`) to browse a server's full grouped **Tier 2 TOC** without truncation, `query`/`queries` for BM25F/RRF ranking, or `detail="signatures"`/`"schema"` for exact types. Set `--search-mode hybrid` or `SMODE_SEARCH_MODE=hybrid` for hybrid semantic search, or `SMODE_TOC_PROVIDER=openai` for optional hash-cached LLM TOC enrichment. See [docs/toc-search.md](docs/toc-search.md).
+1. **`search`** finds wrapped tools by keyword, regex, server, or grouped Table of Contents (`detail="toc"`). Use `query` or `queries` (merged via RRF) and `detail="signatures"` (default) or `"schema"` for exact types. Set `--search-mode hybrid` or `SMODE_SEARCH_MODE=hybrid` for hybrid semantic search.
 2. **`execute`** runs an async JavaScript or TypeScript body in QuickJS WASM. Pass `code` and an optional `timeoutMs` (default 30,000, max 120,000). Use `await` or `Promise.all` to call upstream tools, then `return` the values the model needs.
 
 `smode disable` restores the original MCP server entries from the registry and removes the gateway entry.
+
+### TOC Discovery
+
+`smode` uses a 2-tier Table of Contents so models can see general-purpose primitives (e.g., `execute_sql`, `evaluate_script`, `search_code`) and reduce indirect tasks instead of guessing keywords:
+
+- **Tier 1 (always visible):** Compact grouped TOC per server injected into `search.description`—deterministic and zero-cost by default.
+- **Tier 2 (on demand):** Call `search` with `detail="toc"` (and optional `server`) to browse every tool in a server grouped by domain, without truncation.
+
+**Optional LLM TOC enrichment** works in every supported MCP client and caches per-server results by SHA-256 hash in `~/.smode/cache/toc.json` (falling back to deterministic TOC on any error):
+
+```bash
+# OpenAI
+SMODE_TOC_PROVIDER=openai OPENAI_API_KEY=...
+
+# Google Gemini (OpenAI-compatible endpoint)
+SMODE_TOC_PROVIDER=openai-compatible SMODE_TOC_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai SMODE_TOC_MODEL=gemini-2.5-flash SMODE_TOC_API_KEY=...
+
+# Local Ollama (no API key)
+SMODE_TOC_PROVIDER=openai-compatible SMODE_TOC_BASE_URL=http://localhost:11434/v1 SMODE_TOC_MODEL=llama3.2
+```
+
+See [docs/toc-search.md](docs/toc-search.md) for all `SMODE_TOC_*` options.
 
 ## CLI Usage
 
