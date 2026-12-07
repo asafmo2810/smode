@@ -86,6 +86,15 @@ describe("smode stdio MCP server end-to-end", () => {
       const searchText = String(unwrapMcpResult(searchRes).parsed);
       expect(searchText).toContain("mcp.mock.list_incidents");
 
+      // 1b. Search with detail="toc" returns full grouped TOC without 12-tool truncation
+      const tocRes = await client.callTool({
+        name: "search",
+        arguments: { server: "mock", detail: "toc" },
+      });
+      const tocText = String(unwrapMcpResult(tocRes).parsed);
+      expect(tocText).toContain("## mock (30 tools)");
+      expect((tocText.match(/^- mcp\.mock\./gm) ?? []).length).toBe(30);
+
       // 2. Execute multi-step Promise.all script in QuickJS
       const execRes = await client.callTool({
         name: "execute",

@@ -24,6 +24,11 @@ import {
   SemanticEmbedder,
 } from "../upstream/hybrid-search.js";
 import { UpstreamManager } from "../upstream/manager.js";
+import {
+  buildEnrichedServerTocSummary,
+  createTocEnricherFromEnv,
+  TocEnricher,
+} from "../upstream/toc.js";
 
 export type SearchMode = "lexical" | "hybrid";
 
@@ -35,6 +40,8 @@ export interface SmodeServerOptions {
   callTimeoutMs?: number;
   searchMode?: SearchMode;
   hybridSearch?: HybridSearchOptions;
+  tocEnricher?: TocEnricher;
+  tocCachePath?: string | null;
 }
 
 export const SEARCH_TOOL_DEF = {
@@ -42,7 +49,7 @@ export const SEARCH_TOOL_DEF = {
   _meta: { "anthropic/alwaysLoad": true },
   annotations: { readOnlyHint: true, openWorldHint: false },
   description:
-    "Discover available wrapped MCP servers and tools. Returns compact TypeScript signatures (`mcp.<server>.<tool>(args)`) so you can call them inside `execute`. Start with a short keyword query or omit query with detail=\"summary\" to list servers.",
+    "Discover available wrapped MCP servers and tools. Returns compact TypeScript signatures (`mcp.<server>.<tool>(args)`) so you can call them inside `execute`. Start with a short keyword query, or pass detail=\"toc\" (with optional `server`) to browse a server's full grouped Table of Contents. If no tool directly matches your goal, inspect the TOC for general-purpose primitives (e.g., SQL, script execution, generic search/read) that can solve it by reduction inside `execute`.",
   inputSchema: {
     type: "object",
     properties: {
@@ -66,9 +73,9 @@ export const SEARCH_TOOL_DEF = {
       },
       detail: {
         type: "string",
-        enum: ["summary", "signatures", "schema"],
+        enum: ["summary", "toc", "signatures", "schema"],
         description:
-          "Response verbosity: 'signatures' (default, compact TS types), 'summary' (names only), or 'schema' (full JSON Schema).",
+          "Response verbosity: 'signatures' (default, compact TS types), 'toc' (full grouped Table of Contents for a server with 1-line descriptions, no truncation), 'summary' (names only), or 'schema' (full JSON Schema).",
       },
       limit: {
         type: "number",
@@ -123,6 +130,7 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
 
   let cachedCapabilitySummary: string | null = null;
   let cachedEnvEmbedder: SemanticEmbedder | undefined | null = null;
+  let cachedEnvTocEnricher: TocEnricher | undefined | null = null;
 
   const resolveEmbedder = (): SemanticEmbedder | undefined => {
     if (options.hybridSearch?.embedder) {
@@ -132,6 +140,16 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
       cachedEnvEmbedder = createEmbedderFromEnv();
     }
     return cachedEnvEmbedder;
+  };
+
+  const resolveTocEnricher = (): TocEnricher | undefined => {
+    if (options.tocEnricher) {
+      return options.tocEnricher;
+    }
+    if (cachedEnvTocEnricher === null) {
+      cachedEnvTocEnricher = createTocEnricherFromEnv();
+    }
+    return cachedEnvTocEnricher;
   };
 
   const upstream = new UpstreamManager(configs, {
@@ -152,7 +170,7 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
     { name: "smode", version: "0.1.0" },
     {
       capabilities: { tools: {}, resources: {}, prompts: {} },
-      instructions: `smode wraps upstream MCP servers behind two tools: \`search\` and \`execute\`. ${initialServerNames} Always call \`search\` first to discover \`mcp.<server>.<tool>\` TypeScript signatures, then run JS/TS in \`execute\`.`,
+      instructions: `smode wraps upstream MCP servers behind two tools: \`search\` and \`execute\`. ${initialServerNames} Always call \`search\` first to discover \`mcp.<server>.<tool>\` TypeScript signatures (or \`search\` with \`detail="toc"\` to browse a server's full grouped Table of Contents), then run JS/TS in \`execute\`.`,
     },
   );
 
@@ -186,7 +204,16 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
           }),
         ]);
         if (res) {
-          cachedCapabilitySummary = buildServerCapabilitySummary(res.tools, res.statuses);
+          const enricher = resolveTocEnricher();
+          if (enricher) {
+            const enriched = await buildEnrichedServerTocSummary(res.tools, res.statuses, {
+              enricher,
+              cachePath: options.tocCachePath,
+            });
+            cachedCapabilitySummary = enriched.summary;
+          } else {
+            cachedCapabilitySummary = buildServerCapabilitySummary(res.tools, res.statuses);
+          }
         }
       } catch {
         // fall back to configured server names
@@ -224,7 +251,10 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
       const targetServer = typeof args.server === "string" ? args.server : undefined;
       const regex = typeof args.regex === "string" ? args.regex : undefined;
       const detail =
-        args.detail === "summary" || args.detail === "signatures" || args.detail === "schema"
+        args.detail === "summary" ||
+        args.detail === "toc" ||
+        args.detail === "signatures" ||
+        args.detail === "schema"
           ? (args.detail as SearchDetail)
           : "signatures";
       const limit = typeof args.limit === "number" ? args.limit : undefined;
