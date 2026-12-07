@@ -1,3 +1,10 @@
+export interface SearchDetailCounts {
+  toc: number;
+  signatures: number;
+  summary: number;
+  schema: number;
+}
+
 export interface TaskModeRun {
   taskId: string;
   taskName: string;
@@ -30,12 +37,22 @@ export interface TaskModeRun {
   paramValidationIssues: number;
   /** Number of `search` calls made (smode only). */
   searchCalls: number;
+  /** Breakdown of `search` calls by requested `detail` tier (smode only). */
+  searchCallsByDetail?: SearchDetailCounts;
   /** Number of `search` calls returning 0 matches (smode only). */
   emptySearchCalls: number;
   /** Fraction of `search` calls that surfaced at least one required tool (0..1). */
   searchHitRate: number;
+  /** Fraction of task `requiredTools` surfaced across all `search` calls in the task (0..1). */
+  searchFullRecall?: number;
   /** Search queries attempted by the model (smode only). */
   searchQueries?: string[];
+  /** 1-indexed LLM turn when `execute` was first invoked (smode only, null if never called). */
+  turnsToFirstExecute?: number | null;
+  /** Number of `execute` calls made (smode only). */
+  executeCalls?: number;
+  /** Number of `execute` calls that returned an error (smode only). */
+  executeErrors?: number;
   /** Schema / argument / runtime error count. */
   schemaErrors: number;
   /** Raw bytes produced by upstream MCPs. */
@@ -92,6 +109,8 @@ export interface ModelComparisonRow {
   p95TotalMs: number;
   avgLlmTurns: number;
   searchHitRatePct: number;
+  searchFullRecallPct: number;
+  tocSearchRatePct: number;
   costPer1kRunsUsd: number;
 }
 
@@ -131,7 +150,11 @@ export interface BenchmarkReport {
     smodeAvgSearchMs: number;
     smodeAvgSandboxMs: number;
     smodeAvgSearchHitRatePct: number;
+    smodeAvgSearchFullRecallPct: number;
     smodeEmptySearchRatePct: number;
+    smodeTocSearchRatePct: number;
+    smodeAvgTurnsToFirstExecute: number | null;
+    smodeExecuteErrorRatePct: number;
     excludedInfraErrors: { native: number; smode: number };
     nativeCostPer1kRunsUsd: number;
     smodeCostPer1kRunsUsd: number;
@@ -237,6 +260,8 @@ export function computeModelComparison(
   for (const [, groupRuns] of groups) {
     const first = groupRuns[0];
     const totalCost = groupRuns.reduce((s, r) => s + r.estimatedCostUsd, 0);
+    const totalSearchCalls = groupRuns.reduce((s, r) => s + r.searchCalls, 0);
+    const totalTocCalls = groupRuns.reduce((s, r) => s + (r.searchCallsByDetail?.toc ?? 0), 0);
     rows.push({
       modelLabel: first.modelLabel ?? "offline-protocol",
       mode: first.mode,
@@ -249,6 +274,12 @@ export function computeModelComparison(
       p95TotalMs: p95(groupRuns.map((r) => r.latencyMs.total)),
       avgLlmTurns: avg(groupRuns.map((r) => r.llmTurns)),
       searchHitRatePct: first.mode === "smode" ? avg(groupRuns.map((r) => r.searchHitRate * 100)) : 100,
+      searchFullRecallPct:
+        first.mode === "smode"
+          ? avg(groupRuns.map((r) => (r.searchFullRecall ?? r.searchHitRate) * 100))
+          : 100,
+      tocSearchRatePct:
+        first.mode === "smode" && totalSearchCalls > 0 ? (totalTocCalls / totalSearchCalls) * 100 : 0,
       costPer1kRunsUsd: (totalCost / Math.max(1, groupRuns.length)) * 1000,
     });
   }
@@ -296,6 +327,12 @@ export function computeSummary(
 
   const sTotalSearch = primarySmode.reduce((s, r) => s + r.searchCalls, 0);
   const sEmptySearch = primarySmode.reduce((s, r) => s + r.emptySearchCalls, 0);
+  const sTocSearch = primarySmode.reduce((s, r) => s + (r.searchCallsByDetail?.toc ?? 0), 0);
+  const sTotalExecute = primarySmode.reduce((s, r) => s + (r.executeCalls ?? 0), 0);
+  const sExecuteErrors = primarySmode.reduce((s, r) => s + (r.executeErrors ?? 0), 0);
+  const turnsToExec = primarySmode
+    .map((r) => r.turnsToFirstExecute)
+    .filter((v): v is number => typeof v === "number" && v > 0);
 
   return {
     schemaTokenReductionPct: pctReduction(nSchema, sSchema),
@@ -323,7 +360,13 @@ export function computeSummary(
     smodeAvgSearchMs: avg(primarySmode.map((r) => r.latencyMs.search)),
     smodeAvgSandboxMs: avg(primarySmode.map((r) => r.latencyMs.sandbox)),
     smodeAvgSearchHitRatePct: avg(primarySmode.map((r) => r.searchHitRate * 100)),
+    smodeAvgSearchFullRecallPct: avg(
+      primarySmode.map((r) => (r.searchFullRecall ?? r.searchHitRate) * 100),
+    ),
     smodeEmptySearchRatePct: sTotalSearch > 0 ? (sEmptySearch / sTotalSearch) * 100 : 0,
+    smodeTocSearchRatePct: sTotalSearch > 0 ? (sTocSearch / sTotalSearch) * 100 : 0,
+    smodeAvgTurnsToFirstExecute: turnsToExec.length > 0 ? avg(turnsToExec) : null,
+    smodeExecuteErrorRatePct: sTotalExecute > 0 ? (sExecuteErrors / sTotalExecute) * 100 : 0,
     excludedInfraErrors,
     nativeCostPer1kRunsUsd: (nativeTotalCost / Math.max(1, primaryNative.length)) * 1000,
     smodeCostPer1kRunsUsd: (smodeTotalCost / Math.max(1, primarySmode.length)) * 1000,
@@ -401,10 +444,13 @@ export function formatBenchmarkMarkdown(report: BenchmarkReport): string {
     `| Distractor Tool Hit Rate | ${s.nativeDistractorRatePct.toFixed(1)}% | ${s.smodeDistractorRatePct.toFixed(1)}% | Lower is better |`,
   );
   lines.push(
-    `| Search Discovery Recall / Empty Rate | — | ${s.smodeAvgSearchHitRatePct.toFixed(1)}% / ${s.smodeEmptySearchRatePct.toFixed(1)}% | Required tool surfaced vs 0-hit |`,
+    `| Search Discovery Hit / Full Recall / Empty | — | ${s.smodeAvgSearchHitRatePct.toFixed(1)}% / ${s.smodeAvgSearchFullRecallPct.toFixed(1)}% / ${s.smodeEmptySearchRatePct.toFixed(1)}% | Per-call hit / all required tools / 0-hit |`,
   );
   lines.push(
-    `| Schema / Runtime Error Rate | ${s.nativeSchemaErrorRatePct.toFixed(2)}% | ${s.smodeSchemaErrorRatePct.toFixed(2)}% | — |`,
+    `| TOC Browse Share / Turns to 1st Execute | — | ${s.smodeTocSearchRatePct.toFixed(1)}% / ${s.smodeAvgTurnsToFirstExecute !== null ? s.smodeAvgTurnsToFirstExecute.toFixed(1) : "—"} | \`detail="toc"\` calls & discovery speed |`,
+  );
+  lines.push(
+    `| Schema / Runtime Error Rate | ${s.nativeSchemaErrorRatePct.toFixed(2)}% | ${s.smodeSchemaErrorRatePct.toFixed(2)}% (exec: ${s.smodeExecuteErrorRatePct.toFixed(1)}%) | — |`,
   );
   lines.push(
     `| Measured Avg Wall Time (ms) | ${s.nativeAvgTotalMs.toFixed(1)} ms | ${s.smodeAvgTotalMs.toFixed(1)} ms | Local MCP / Sandbox |`,
