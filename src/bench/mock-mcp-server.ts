@@ -1,6 +1,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { createStackServerMockHandlers } from "./mocks/index.js";
 import { REAL_WORLD_STACK, type StackServer } from "./real-world-stack.js";
 
 // Deterministic mock datasets for benchmarking & e2e tests
@@ -388,7 +389,12 @@ export function createMockToolCatalog(totalToolCount = 15): ToolSpec[] {
 
 export async function runMockMcpServer(toolCount = 15, stackServer?: StackServer): Promise<void> {
   const tools = stackServer ? [] : createMockToolCatalog(toolCount);
-  const byName = new Map(tools.map((t) => [t.name, t]));
+  const byName = new Map(tools.map((t) => [t.name, t.handler]));
+  if (stackServer) {
+    for (const [name, handler] of Object.entries(createStackServerMockHandlers(stackServer))) {
+      byName.set(name, handler);
+    }
+  }
 
   const server = new Server(
     { name: stackServer ?? "mock-enterprise-mcp", version: "0.1.0" },
@@ -404,15 +410,15 @@ export async function runMockMcpServer(toolCount = 15, stackServer?: StackServer
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const spec = byName.get(request.params.name);
-    if (!spec) {
+    const handler = byName.get(request.params.name);
+    if (!handler) {
       return {
         isError: true,
         content: [{ type: "text", text: `Unknown tool: ${request.params.name}` }],
       };
     }
     try {
-      const result = spec.handler((request.params.arguments as Record<string, unknown>) ?? {});
+      const result = handler((request.params.arguments as Record<string, unknown>) ?? {});
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
       };
