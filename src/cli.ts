@@ -3,10 +3,16 @@ import os from "node:os";
 import { ALL_CLIENTS } from "./adapters/index.js";
 import { formatBenchmarkMarkdown } from "./bench/metrics.js";
 import { runRetrievalEvalBenchmark } from "./bench/retrieval-eval.js";
-import { BenchMode, LiveProvider, runBenchmark, runRealWorldStackBenchmark } from "./bench/runner.js";
+import {
+  BenchMode,
+  LiveProvider,
+  runBenchmark,
+  runRealWorldStackBenchmark,
+  runRealWorldStackTasksBenchmark,
+} from "./bench/runner.js";
 import { disableSmode, enableSmode, scanConfigs } from "./commands/manage.js";
 import { getDefaultRegistryPath, loadRegistry } from "./registry.js";
-import { runStdioSmodeServer } from "./server/mcp-server.js";
+import { runStdioSmodeServer, type SearchMode, type TocMode } from "./server/mcp-server.js";
 import { ClientName, ConfigScope } from "./types.js";
 
 function getFlagValue(args: string[], flag: string): string | undefined {
@@ -52,8 +58,8 @@ Usage:
   smode enable [--client ...] [--scope all|project|global] [--exclude name1,name2] [--dry-run]
   smode disable [--client ...] [--scope all|project|global] [--dry-run]
   smode status [--scope all|project|global]
-  smode serve --registry <path> [--search-mode lexical|hybrid]
-  smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy|real-world|retrieval] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
+  smode serve --registry <path> [--search-mode lexical|hybrid] [--toc-mode toc|flat]
+  smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy|real-world|retrieval|stack-tasks] [--search-mode lexical|hybrid] [--toc-mode toc|flat] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
 
 Examples:
   smode scan
@@ -64,6 +70,8 @@ Examples:
   smode bench --mode offline --preset heavy
   smode bench --preset real-world
   smode bench --preset retrieval
+  smode bench --preset stack-tasks --mode offline
+  smode bench --preset stack-tasks --mode live --provider openai --toc-mode toc
   smode bench --mode live --provider openai --preset small
   smode bench --mode live --provider openai --models gpt-4o-mini,gpt-4o
 `);
@@ -89,10 +97,16 @@ async function main(): Promise<void> {
       process.stderr.write(`Invalid --search-mode "${modeRaw}". Expected "lexical" or "hybrid".\n`);
       process.exit(1);
     }
+    const tocModeRaw = (getFlagValue(args, "--toc-mode") ?? process.env.SMODE_TOC_MODE ?? "toc").toLowerCase();
+    if (tocModeRaw !== "toc" && tocModeRaw !== "flat") {
+      process.stderr.write(`Invalid --toc-mode "${tocModeRaw}". Expected "toc" or "flat".\n`);
+      process.exit(1);
+    }
     await runStdioSmodeServer({
       registryPath,
       sourceConfig: getFlagValue(args, "--source-config"),
       searchMode: modeRaw,
+      tocMode: tocModeRaw,
     });
     return;
   }
@@ -207,6 +221,18 @@ async function main(): Promise<void> {
       : undefined;
     const presetRaw = getFlagValue(args, "--preset")?.toLowerCase();
     const outDir = getFlagValue(args, "--out");
+    const searchModeFlag = getFlagValue(args, "--search-mode")?.toLowerCase();
+    if (searchModeFlag && searchModeFlag !== "lexical" && searchModeFlag !== "hybrid") {
+      throw new Error(`Invalid --search-mode "${searchModeFlag}". Expected lexical or hybrid.`);
+    }
+    const searchMode = searchModeFlag as SearchMode | undefined;
+    const tocModeFlag = getFlagValue(args, "--toc-mode")?.toLowerCase();
+    if (tocModeFlag && tocModeFlag !== "toc" && tocModeFlag !== "flat") {
+      throw new Error(`Invalid --toc-mode "${tocModeFlag}". Expected toc or flat.`);
+    }
+    const tocMode = tocModeFlag as TocMode | undefined;
+    const baseUrl = getFlagValue(args, "--base-url");
+
     if (presetRaw === "real-world") {
       if (modeRaw !== "offline" || getFlagValue(args, "--scales") !== undefined) {
         throw new Error("The real-world preset uses a fixed five-server catalog in offline mode.");
@@ -227,11 +253,32 @@ async function main(): Promise<void> {
       console.log(`Saved Markdown report: ${mdPath}`);
       return;
     }
+    if (presetRaw === "stack-tasks") {
+      if (getFlagValue(args, "--scales") !== undefined) {
+        throw new Error("The stack-tasks preset runs on the fixed five-server (103-tool) catalog.");
+      }
+      console.log(
+        `Running smode 5-server stack-tasks benchmark (mode=${modeRaw}${tocMode ? `, toc=${tocMode}` : ""}${searchMode ? `, search=${searchMode}` : ""})...`,
+      );
+      const { markdown, jsonPath, mdPath } = await runRealWorldStackTasksBenchmark({
+        mode: modeRaw as BenchMode,
+        provider: providerRaw,
+        model,
+        models,
+        searchMode,
+        tocMode,
+        baseUrl,
+        outDir,
+      });
+      console.log("\n" + markdown);
+      console.log(`Saved JSON report: ${jsonPath}`);
+      console.log(`Saved Markdown report: ${mdPath}`);
+      return;
+    }
     const preset =
       presetRaw === "small" || presetRaw === "heavy"
         ? (presetRaw as "small" | "heavy")
         : undefined;
-    const baseUrl = getFlagValue(args, "--base-url");
     const scalesRaw = getFlagValue(args, "--scales");
     const scales = scalesRaw
       ? scalesRaw
@@ -246,6 +293,8 @@ async function main(): Promise<void> {
       model,
       models,
       preset,
+      searchMode,
+      tocMode,
       baseUrl,
       scales,
       outDir,

@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { SearchMode, TocMode } from "../server/mcp-server.js";
 import { unwrapMcpResult } from "../upstream/manager.js";
 import {
   BenchmarkReport,
@@ -19,8 +20,9 @@ import {
   SearchDetailCounts,
   TaskModeRun,
 } from "./metrics.js";
-import { REAL_WORLD_STACK } from "./real-world-stack.js";
+import { REAL_WORLD_STACK, type StackServer } from "./real-world-stack.js";
 import { validateToolCall } from "./schema-validator.js";
+import { STACK_BENCH_TASKS, type StackBenchTask } from "./stack-tasks.js";
 import { BENCH_TASKS, BenchTask } from "./tasks.js";
 
 export type BenchMode = "offline" | "live";
@@ -32,6 +34,8 @@ export interface RunBenchmarkOptions {
   model?: string;
   models?: string[];
   preset?: "small" | "heavy" | "default";
+  searchMode?: SearchMode;
+  tocMode?: TocMode;
   baseUrl?: string;
   scales?: number[];
   outDir?: string;
@@ -116,7 +120,10 @@ async function connectBenchmarkClient(name: string, args: string[]): Promise<Cli
   return client;
 }
 
-async function connectSmodeBenchClient(upstreams: Record<string, string[]>): Promise<{
+async function connectSmodeBenchClient(
+  upstreams: Record<string, string[]>,
+  opts?: { searchMode?: SearchMode; tocMode?: TocMode },
+): Promise<{
   client: Client;
   cleanup: () => Promise<void>;
 }> {
@@ -145,7 +152,10 @@ async function connectSmodeBenchClient(upstreams: Record<string, string[]>): Pro
   const removeRegistry = () => rm(tmpDir, { recursive: true, force: true });
   try {
     await writeFile(regPath, JSON.stringify(registry), "utf8");
-    const client = await connectBenchmarkClient("bench-smode", [getCliPath(), "serve", "--registry", regPath]);
+    const serveArgs = [getCliPath(), "serve", "--registry", regPath];
+    if (opts?.searchMode) serveArgs.push("--search-mode", opts.searchMode);
+    if (opts?.tocMode) serveArgs.push("--toc-mode", opts.tocMode);
+    const client = await connectBenchmarkClient("bench-smode", serveArgs);
     return {
       client,
       cleanup: async () => {
@@ -996,7 +1006,10 @@ export async function runBenchmark(opts: RunBenchmarkOptions): Promise<{
     const nativeClient = await connectBenchmarkClient("bench-native", args);
     let smodeConn: Awaited<ReturnType<typeof connectSmodeBenchClient>> | undefined;
     try {
-      smodeConn = await connectSmodeBenchClient({ mock: args });
+      smodeConn = await connectSmodeBenchClient(
+        { mock: args },
+        { searchMode: opts.searchMode, tocMode: opts.tocMode },
+      );
       const nativeList = await nativeClient.listTools();
       const smodeList = await smodeConn.client.listTools();
       const smodeClient = smodeConn.client;
@@ -1218,4 +1231,502 @@ export async function runRealWorldStackBenchmark(outDir = path.join(process.cwd(
   await writeFile(jsonPath, JSON.stringify(report, null, 2) + "\n", "utf8");
   await writeFile(mdPath, markdown, "utf8");
   return { report, markdown, jsonPath, mdPath };
+}
+
+export interface RunStackTasksBenchmarkOptions {
+  mode: BenchMode;
+  provider?: LiveProvider;
+  model?: string;
+  models?: string[];
+  preset?: "small" | "default";
+  searchMode?: SearchMode;
+  tocMode?: TocMode;
+  baseUrl?: string;
+  outDir?: string;
+  tasks?: StackBenchTask[];
+}
+
+function toJsToolName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_]/g, "_");
+}
+
+function searchOutputContainsTool(searchText: string, toolName: string): boolean {
+  return searchText.includes(toolName) || searchText.includes(toJsToolName(toolName));
+}
+
+async function runOfflineStackNativeTask(
+  nativeClients: Record<StackServer, Client>,
+  task: StackBenchTask,
+  schemaJson: string,
+  toolCount: number,
+  qualifiedSchemaMap: Map<string, { inputSchema: Record<string, unknown> }>,
+): Promise<TaskModeRun> {
+  const schemaTokens = estimateTokens(schemaJson);
+  const schemaBytes = Buffer.byteLength(schemaJson, "utf8");
+  const basePromptTokens = estimateTokens(task.prompt) + 120;
+
+  let cumulativeInputTokens = 0;
+  let outputTokens = 0;
+  let llmTurns = 0;
+  let llmToolCalls = 0;
+  let upstreamRawBytes = 0;
+  let historyTokens = 0;
+  let upstreamMs = 0;
+  let schemaErrors = 0;
+
+  let validNames = 0;
+  let validParams = 0;
+  let distractorHits = 0;
+  let paramIssues = 0;
+
+  const taskRequiredQualified = new Set(task.requiredTools.map((rt) => `${rt.server}__${rt.tool}`));
+  const calledTools: string[] = [];
+  const toolResults: unknown[] = [];
+  const start = performance.now();
+
+  while (true) {
+    llmTurns += 1;
+    cumulativeInputTokens += schemaTokens + basePromptTokens + historyTokens;
+
+    const step = task.nativePlan(toolResults);
+    if (!step) {
+      outputTokens += estimateTokens(JSON.stringify(task.expectedAnswer));
+      break;
+    }
+
+    llmToolCalls += 1;
+    calledTools.push(step.tool);
+    const qualifiedName = `${step.server}__${step.tool}`;
+    const audit = validateToolCall(qualifiedName, step.args, qualifiedSchemaMap, taskRequiredQualified);
+    if (audit.toolExists) validNames += 1;
+    if (audit.validParams) validParams += 1;
+    if (audit.isDistractor) distractorHits += 1;
+    paramIssues += audit.issues.length;
+
+    const callJson = JSON.stringify({ tool: qualifiedName, args: step.args });
+    outputTokens += estimateTokens(callJson);
+
+    const callStart = performance.now();
+    const res = await nativeClients[step.server].callTool({ name: step.tool, arguments: step.args });
+    upstreamMs += performance.now() - callStart;
+
+    const { parsed, isError, rawBytes } = unwrapMcpResult(res);
+    if (isError) schemaErrors += 1;
+    upstreamRawBytes += rawBytes;
+    toolResults.push(parsed);
+    historyTokens += estimateTokens(callJson) + estimateTokens(JSON.stringify(parsed));
+  }
+
+  const totalMs = performance.now() - start;
+  const passed = task.verify(task.expectedAnswer, { calledTools });
+  const simLlmMs = estimateOfflineLlmDurationMs(llmTurns, cumulativeInputTokens, outputTokens);
+
+  return {
+    taskId: task.id,
+    taskName: task.name,
+    mode: "native",
+    modelLabel: "offline-stack",
+    toolCount,
+    passed,
+    initialSchemaTokens: schemaTokens,
+    initialSchemaBytes: schemaBytes,
+    cumulativeInputTokens,
+    outputTokens,
+    llmTurns,
+    llmToolCalls,
+    upstreamMcpCalls: llmToolCalls,
+    toolSelectionAccuracy:
+      llmToolCalls > 0 ? Math.max(0, (validNames - distractorHits) / llmToolCalls) : 1,
+    validToolNameRate: llmToolCalls > 0 ? validNames / llmToolCalls : 1,
+    validInputSchemaRate: llmToolCalls > 0 ? validParams / llmToolCalls : 1,
+    distractorHitRate: llmToolCalls > 0 ? distractorHits / llmToolCalls : 0,
+    paramValidationIssues: paramIssues,
+    searchCalls: 0,
+    emptySearchCalls: 0,
+    searchHitRate: 1,
+    searchFullRecall: 1,
+    schemaErrors,
+    upstreamRawBytes,
+    llmContextReturnBytes: upstreamRawBytes,
+    payloadCompressionRatio: 1,
+    latencyMs: {
+      total: totalMs,
+      llm: 0,
+      search: 0,
+      sandbox: 0,
+      upstream: upstreamMs,
+    },
+    simulatedEndToEndMs: totalMs + simLlmMs,
+    estimatedCostUsd: estimateCostUsd(cumulativeInputTokens, outputTokens, DEFAULT_PRICING.default),
+  };
+}
+
+async function runOfflineStackSmodeTask(
+  client: Client,
+  task: StackBenchTask,
+  schemaJson: string,
+  toolCount: number,
+  qualifiedSchemaMap: Map<string, { inputSchema: Record<string, unknown> }>,
+): Promise<TaskModeRun> {
+  const schemaTokens = estimateTokens(schemaJson);
+  const schemaBytes = Buffer.byteLength(schemaJson, "utf8");
+  const basePromptTokens = estimateTokens(task.prompt) + 120;
+
+  let cumulativeInputTokens = 0;
+  let outputTokens = 0;
+  let historyTokens = 0;
+  let schemaErrors = 0;
+  let searchMs = 0;
+  let llmTurns = 0;
+  let llmToolCalls = 0;
+  let emptySearchCalls = 0;
+  let hitSearchCalls = 0;
+  const searchCallsByDetail: SearchDetailCounts = { toc: 0, signatures: 0, summary: 0, schema: 0 };
+  const discoveredRequiredTools = new Set<string>();
+  const searchQueries: string[] = [];
+
+  const taskRequiredQualified = new Set(task.requiredTools.map((rt) => `${rt.server}__${rt.tool}`));
+  const start = performance.now();
+
+  // Discovery turn(s): replay configured TOC / signature search calls
+  for (const step of task.smodeSearchCalls) {
+    llmTurns += 1;
+    llmToolCalls += 1;
+    cumulativeInputTokens += schemaTokens + basePromptTokens + historyTokens;
+
+    const searchArgs: Record<string, unknown> = { detail: step.detail };
+    if (step.server) searchArgs.server = step.server;
+    if (step.query) searchArgs.query = step.query;
+    if (step.queries) searchArgs.queries = step.queries;
+
+    searchCallsByDetail[step.detail] += 1;
+    searchQueries.push(step.query ?? step.queries?.join(" | ") ?? (step.server ? `server:${step.server}` : ""));
+    outputTokens += estimateTokens(JSON.stringify(searchArgs));
+
+    const sStart = performance.now();
+    const searchRes = await client.callTool({ name: "search", arguments: searchArgs });
+    searchMs += performance.now() - sStart;
+
+    const searchUnwrapped = unwrapMcpResult(searchRes);
+    const searchText =
+      typeof searchUnwrapped.parsed === "string"
+        ? searchUnwrapped.parsed
+        : JSON.stringify(searchUnwrapped.parsed);
+    if (isEmptySearchResult(searchText)) {
+      emptySearchCalls += 1;
+    }
+    let matchedAny = false;
+    for (const rt of task.requiredTools) {
+      if (searchOutputContainsTool(searchText, rt.tool)) {
+        discoveredRequiredTools.add(`${rt.server}__${rt.tool}`);
+        matchedAny = true;
+      }
+    }
+    if (matchedAny) hitSearchCalls += 1;
+    historyTokens += estimateTokens(JSON.stringify(searchArgs)) + estimateTokens(searchText);
+  }
+
+  // Execute turn in QuickJS WASM sandbox
+  llmTurns += 1;
+  llmToolCalls += 1;
+  const turnsToFirstExecute = llmTurns;
+  cumulativeInputTokens += schemaTokens + basePromptTokens + historyTokens;
+  const execArgs = { code: task.smodeCode };
+  outputTokens += estimateTokens(task.smodeCode);
+
+  const execStart = performance.now();
+  const execRes = await client.callTool({ name: "execute", arguments: execArgs });
+  const execWallMs = performance.now() - execStart;
+
+  const execUnwrapped = unwrapMcpResult(execRes);
+  const execPayload = (execUnwrapped.parsed ?? {}) as {
+    ok?: boolean;
+    result?: unknown;
+    error?: string;
+    _meta?: {
+      durationMs?: number;
+      upstreamLatencyMs?: number;
+      toolCallsCount?: number;
+      upstreamRawBytes?: number;
+      outputBytes?: number;
+      toolCallDetails?: Array<{
+        server: string;
+        tool: string;
+        args: Record<string, unknown>;
+        ok: boolean;
+        durationMs: number;
+      }>;
+    };
+  };
+
+  const execFailed = !execPayload.ok || execUnwrapped.isError;
+  if (execFailed) schemaErrors += 1;
+
+  const upstreamDetails = execPayload._meta?.toolCallDetails ?? [];
+  const calledTools: string[] = [];
+  let validNames = 0;
+  let validParams = 0;
+  let distractorHits = 0;
+  let paramIssues = 0;
+
+  for (const call of upstreamDetails) {
+    calledTools.push(call.tool);
+    const qualified = `${call.server}__${call.tool}`;
+    const audit = validateToolCall(qualified, call.args, qualifiedSchemaMap, taskRequiredQualified);
+    if (audit.toolExists) validNames += 1;
+    if (audit.validParams) validParams += 1;
+    if (audit.isDistractor) distractorHits += 1;
+    paramIssues += audit.issues.length;
+  }
+
+  const returnText = JSON.stringify(execPayload.result ?? null);
+  const llmContextReturnBytes = Buffer.byteLength(returnText, "utf8");
+  historyTokens += estimateTokens(task.smodeCode) + estimateTokens(returnText);
+
+  // Final answer turn
+  llmTurns += 1;
+  cumulativeInputTokens += schemaTokens + basePromptTokens + historyTokens;
+  outputTokens += estimateTokens(returnText);
+
+  const upstreamRawBytes = execPayload._meta?.upstreamRawBytes ?? llmContextReturnBytes;
+  const upstreamMcpCalls = execPayload._meta?.toolCallsCount ?? upstreamDetails.length;
+  const totalMs = performance.now() - start;
+  const simLlmMs = estimateOfflineLlmDurationMs(llmTurns, cumulativeInputTokens, outputTokens);
+  const auditedCount = Math.max(1, upstreamDetails.length);
+  const searchCalls = task.smodeSearchCalls.length;
+
+  return {
+    taskId: task.id,
+    taskName: task.name,
+    mode: "smode",
+    modelLabel: "offline-stack",
+    toolCount,
+    passed: Boolean(execPayload.ok) && task.verify(execPayload.result, { calledTools }),
+    initialSchemaTokens: schemaTokens,
+    initialSchemaBytes: schemaBytes,
+    cumulativeInputTokens,
+    outputTokens,
+    llmTurns,
+    llmToolCalls,
+    upstreamMcpCalls,
+    toolSelectionAccuracy:
+      upstreamDetails.length > 0 ? Math.max(0, (validNames - distractorHits) / auditedCount) : 1,
+    validToolNameRate: upstreamDetails.length > 0 ? validNames / auditedCount : 1,
+    validInputSchemaRate: upstreamDetails.length > 0 ? validParams / auditedCount : 1,
+    distractorHitRate: upstreamDetails.length > 0 ? distractorHits / auditedCount : 0,
+    paramValidationIssues: paramIssues,
+    searchCalls,
+    searchCallsByDetail,
+    emptySearchCalls,
+    searchHitRate: searchCalls > 0 ? hitSearchCalls / searchCalls : 0,
+    searchFullRecall:
+      task.requiredTools.length > 0 ? discoveredRequiredTools.size / task.requiredTools.length : 1,
+    searchQueries,
+    turnsToFirstExecute,
+    executeCalls: 1,
+    executeErrors: execFailed ? 1 : 0,
+    schemaErrors,
+    upstreamRawBytes,
+    llmContextReturnBytes,
+    payloadCompressionRatio:
+      upstreamRawBytes > 0 ? upstreamRawBytes / Math.max(1, llmContextReturnBytes) : 1,
+    latencyMs: {
+      total: totalMs,
+      llm: 0,
+      search: searchMs,
+      sandbox: execWallMs,
+      upstream: execPayload._meta?.upstreamLatencyMs ?? 0,
+    },
+    simulatedEndToEndMs: totalMs + simLlmMs,
+    estimatedCostUsd: estimateCostUsd(cumulativeInputTokens, outputTokens, DEFAULT_PRICING.default),
+    ...(execPayload.error ? { error: execPayload.error } : {}),
+  };
+}
+
+export async function runRealWorldStackTasksBenchmark(opts: RunStackTasksBenchmarkOptions): Promise<{
+  report: BenchmarkReport;
+  markdown: string;
+  jsonPath: string;
+  mdPath: string;
+}> {
+  const outDir = opts.outDir ?? path.join(process.cwd(), "benchmarks", "results");
+  await mkdir(outDir, { recursive: true });
+
+  const tasks = opts.tasks ?? STACK_BENCH_TASKS;
+  const stackEntries = Object.entries(REAL_WORLD_STACK) as Array<
+    [StackServer, (typeof REAL_WORLD_STACK)[StackServer]]
+  >;
+  const upstreams = Object.fromEntries(
+    stackEntries.map(([name]) => [name, [getMockServerPath(), "--stack-server", name]]),
+  );
+
+  const provider: LiveProvider = opts.provider ?? "openai";
+  const modelList =
+    opts.models && opts.models.length > 0
+      ? opts.models
+      : [
+          opts.model ??
+            (opts.preset === "small"
+              ? SMALL_MODEL_PRESETS[provider]
+              : DEFAULT_MODEL_PRESETS[provider]),
+        ];
+
+  // Connect all 5 native servers + 1 smode gateway wrapping all 5
+  const nativeClients = {} as Record<StackServer, Client>;
+  const nativeToolsQualified: McpToolDef[] = [];
+  const qualifiedSchemaMap = new Map<string, { inputSchema: Record<string, unknown> }>();
+
+  let smodeConn: Awaited<ReturnType<typeof connectSmodeBenchClient>> | undefined;
+  const runs: TaskModeRun[] = [];
+
+  try {
+    for (const [serverName] of stackEntries) {
+      const client = await connectBenchmarkClient(`bench-${serverName}`, upstreams[serverName]);
+      nativeClients[serverName] = client;
+      const list = await client.listTools();
+      for (const tool of list.tools) {
+        const qualifiedName = `${serverName}__${tool.name}`;
+        const def: McpToolDef = {
+          name: qualifiedName,
+          description: `[${serverName}] ${tool.description ?? ""}`.trim(),
+          inputSchema: (tool.inputSchema ?? {}) as Record<string, unknown>,
+        };
+        nativeToolsQualified.push(def);
+        qualifiedSchemaMap.set(qualifiedName, { inputSchema: def.inputSchema });
+      }
+    }
+
+    smodeConn = await connectSmodeBenchClient(upstreams, {
+      searchMode: opts.searchMode,
+      tocMode: opts.tocMode,
+    });
+    const smodeList = await smodeConn.client.listTools();
+    const totalToolCount = nativeToolsQualified.length;
+    const nativeSchemaJson = JSON.stringify(nativeToolsQualified);
+    const smodeSchemaJson = JSON.stringify(smodeList.tools);
+
+    if (opts.mode === "offline") {
+      for (const task of tasks) {
+        const nRun = await runOfflineStackNativeTask(
+          nativeClients,
+          task,
+          nativeSchemaJson,
+          totalToolCount,
+          qualifiedSchemaMap,
+        );
+        const sRun = await runOfflineStackSmodeTask(
+          smodeConn.client,
+          task,
+          smodeSchemaJson,
+          totalToolCount,
+          qualifiedSchemaMap,
+        );
+        runs.push(nRun, sRun);
+      }
+    } else {
+      // Multi-server native dispatcher implementing the Client surface used by runLiveTask
+      const multiNativeClient = {
+        getInstructions: () => undefined,
+        callTool: async (params: { name: string; arguments?: Record<string, unknown> }) => {
+          const sep = params.name.indexOf("__");
+          if (sep === -1) {
+            return { isError: true, content: [{ type: "text", text: `Unknown tool: ${params.name}` }] };
+          }
+          const serverName = params.name.slice(0, sep) as StackServer;
+          const toolName = params.name.slice(sep + 2);
+          const client = nativeClients[serverName];
+          if (!client) {
+            return { isError: true, content: [{ type: "text", text: `Unknown server: ${serverName}` }] };
+          }
+          return client.callTool({ name: toolName, arguments: params.arguments ?? {} });
+        },
+      } as unknown as Client;
+
+      // Also index bare tool names for smode execute audit
+      const bareSchemaMap = new Map<string, { inputSchema: Record<string, unknown> }>();
+      for (const [key, val] of qualifiedSchemaMap) {
+        bareSchemaMap.set(key.slice(key.indexOf("__") + 2), val);
+      }
+
+      for (const modelName of modelList) {
+        for (const task of tasks) {
+          const nativeBenchTask: BenchTask = {
+            id: task.id,
+            name: task.name,
+            prompt: task.prompt,
+            requiredTools: task.requiredTools.map((rt) => `${rt.server}__${rt.tool}`),
+            expectedAnswer: task.expectedAnswer,
+            nativePlan: () => null,
+            smodeSearchQuery: "",
+            smodeCode: "",
+            verify: (ans, trace) =>
+              task.verify(
+                ans,
+                trace
+                  ? {
+                      calledTools: trace.calledTools.map((t) =>
+                        t.includes("__") ? t.slice(t.indexOf("__") + 2) : t,
+                      ),
+                    }
+                  : undefined,
+              ),
+          };
+          const smodeBenchTask: BenchTask = {
+            ...nativeBenchTask,
+            requiredTools: task.requiredTools.map((rt) => rt.tool),
+            verify: task.verify,
+          };
+
+          const nRun = await runLiveTask(
+            "native",
+            multiNativeClient,
+            nativeToolsQualified,
+            qualifiedSchemaMap,
+            nativeBenchTask,
+            totalToolCount,
+            provider,
+            modelName,
+            opts.baseUrl,
+          );
+          const sRun = await runLiveTask(
+            "smode",
+            smodeConn.client,
+            smodeList.tools as McpToolDef[],
+            bareSchemaMap,
+            smodeBenchTask,
+            totalToolCount,
+            provider,
+            modelName,
+            opts.baseUrl,
+          );
+          runs.push(nRun, sRun);
+        }
+      }
+    }
+
+    const report: BenchmarkReport = {
+      generatedAt: new Date().toISOString(),
+      mode: opts.mode,
+      ...(opts.mode === "live" ? { provider, model: modelList[0], models: modelList } : {}),
+      primaryToolCount: totalToolCount,
+      runs,
+      scalability: [],
+      modelComparison: computeModelComparison(runs, totalToolCount),
+      summary: computeSummary(runs, totalToolCount),
+    };
+
+    const markdown = formatBenchmarkMarkdown(report);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const suffix = `${opts.mode}${opts.tocMode ? `-${opts.tocMode}` : ""}${opts.searchMode ? `-${opts.searchMode}` : ""}`;
+    const jsonPath = path.join(outDir, `bench-stack-tasks-${suffix}-${stamp}.json`);
+    const mdPath = path.join(outDir, `bench-stack-tasks-${suffix}-${stamp}.md`);
+    await writeFile(jsonPath, JSON.stringify(report, null, 2) + "\n", "utf8");
+    await writeFile(mdPath, markdown, "utf8");
+    return { report, markdown, jsonPath, mdPath };
+  } finally {
+    await Promise.all([
+      ...Object.values(nativeClients).map((c) => c.close().catch(() => {})),
+      smodeConn?.cleanup(),
+    ]);
+  }
 }
