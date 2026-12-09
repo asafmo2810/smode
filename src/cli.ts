@@ -2,6 +2,7 @@
 import os from "node:os";
 import { ALL_CLIENTS } from "./adapters/index.js";
 import { formatBenchmarkMarkdown } from "./bench/metrics.js";
+import { runRetrievalEvalBenchmark } from "./bench/retrieval-eval.js";
 import { BenchMode, LiveProvider, runBenchmark, runRealWorldStackBenchmark } from "./bench/runner.js";
 import { disableSmode, enableSmode, scanConfigs } from "./commands/manage.js";
 import { getDefaultRegistryPath, loadRegistry } from "./registry.js";
@@ -52,7 +53,7 @@ Usage:
   smode disable [--client ...] [--scope all|project|global] [--dry-run]
   smode status [--scope all|project|global]
   smode serve --registry <path> [--search-mode lexical|hybrid]
-  smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy|real-world] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
+  smode bench [--mode offline|live] [--provider openai|anthropic|gemini|openai-compatible] [--model <name>] [--models <m1,m2>] [--preset small|heavy|real-world|retrieval] [--base-url <url>] [--scales 15,30,60,100] [--out <dir>]
 
 Examples:
   smode scan
@@ -62,6 +63,7 @@ Examples:
   smode bench --mode offline --scales 15,30,60,100
   smode bench --mode offline --preset heavy
   smode bench --preset real-world
+  smode bench --preset retrieval
   smode bench --mode live --provider openai --preset small
   smode bench --mode live --provider openai --models gpt-4o-mini,gpt-4o
 `);
@@ -210,6 +212,16 @@ async function main(): Promise<void> {
         throw new Error("The real-world preset uses a fixed five-server catalog in offline mode.");
       }
       const { markdown, jsonPath, mdPath } = await runRealWorldStackBenchmark(outDir);
+      console.log(markdown);
+      console.log(`Saved JSON report: ${jsonPath}`);
+      console.log(`Saved Markdown report: ${mdPath}`);
+      return;
+    }
+    if (presetRaw === "retrieval") {
+      if (modeRaw !== "offline" || getFlagValue(args, "--scales") !== undefined) {
+        throw new Error("The retrieval preset runs deterministically on the fixed five-server catalog in offline mode.");
+      }
+      const { markdown, jsonPath, mdPath } = await runRetrievalEvalBenchmark(outDir);
       console.log(markdown);
       console.log(`Saved JSON report: ${jsonPath}`);
       console.log(`Saved Markdown report: ${mdPath}`);

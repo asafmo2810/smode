@@ -5,6 +5,10 @@ export interface BenchStep {
   args: Record<string, unknown>;
 }
 
+export interface BenchTaskTrace {
+  calledTools: string[];
+}
+
 export interface BenchTask {
   id: string;
   name: string;
@@ -18,7 +22,7 @@ export interface BenchTask {
   smodeSearchQuery: string;
   /** Code executed inside QuickJS for offline smode protocol benchmark. */
   smodeCode: string;
-  verify: (answer: unknown) => boolean;
+  verify: (answer: unknown, trace?: BenchTaskTrace) => boolean;
 }
 
 function normalizeJson(v: unknown): string {
@@ -206,12 +210,19 @@ export const BENCH_TASKS: BenchTask[] = [
       }
       return null;
     },
-    verify: (ans) => {
+    verify: (ans, trace) => {
       if (!ans || typeof ans !== "object") return false;
       const a = ans as Record<string, unknown>;
       if (a.criticalCount !== expectedAlertReport.criticalCount) return false;
       if (!Array.isArray(a.services)) return false;
-      return normalizeJson([...a.services].map(String).sort()) === normalizeJson(expectedAlertReport.services);
+      if (normalizeJson([...a.services].map(String).sort()) !== normalizeJson(expectedAlertReport.services)) {
+        return false;
+      }
+      if (trace && expectedAlertReport.criticalCount >= 2) {
+        const runbookCalls = trace.calledTools.filter((t) => t === "get_service_runbook").length;
+        if (runbookCalls < expectedAlertReport.services.length) return false;
+      }
+      return true;
     },
   },
 ];

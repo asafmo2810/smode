@@ -16,9 +16,9 @@ import {
   formatBenchmarkMarkdown,
   resolvePricingForModel,
   ScalabilityPoint,
+  SearchDetailCounts,
   TaskModeRun,
 } from "./metrics.js";
-import { createMockToolCatalog } from "./mock-mcp-server.js";
 import { REAL_WORLD_STACK } from "./real-world-stack.js";
 import { validateToolCall } from "./schema-validator.js";
 import { BENCH_TASKS, BenchTask } from "./tasks.js";
@@ -37,7 +37,40 @@ export interface RunBenchmarkOptions {
   outDir?: string;
 }
 
-const CORE_TOOL_NAMES = new Set(createMockToolCatalog(8).map((t) => t.name));
+export function isEmptySearchResult(text: string): boolean {
+  return (
+    text.includes("No matching tools found") ||
+    text.includes("No exact matches for") ||
+    text.includes("No direct matches for") ||
+    text.includes("Unknown server ")
+  );
+}
+
+export function extractSearchDetail(args: Record<string, unknown>): keyof SearchDetailCounts {
+  if (
+    args.detail === "toc" ||
+    args.detail === "summary" ||
+    args.detail === "signatures" ||
+    args.detail === "schema"
+  ) {
+    return args.detail;
+  }
+  return "signatures";
+}
+
+export function buildLiveSystemPrompt(mode: "native" | "smode", serverInstructions?: string): string {
+  const trimmedInstructions = serverInstructions?.trim();
+  if (mode === "smode") {
+    const base =
+      trimmedInstructions ||
+      'You have `search` and `execute` tools. First use `search` to inspect `mcp.<server>.<tool>` signatures (or pass `detail="toc"` to browse a server\'s full grouped Table of Contents), then use `execute` to run JS in the sandbox.';
+    return `${base} Return only the required JSON from \`execute\`, and reply with ONLY the final JSON value.`;
+  }
+  const base = trimmedInstructions
+    ? `${trimmedInstructions} Use the available MCP tools to solve the user's request.`
+    : "Use the available MCP tools to solve the user's request.";
+  return `${base} Reply with ONLY the final JSON value.`;
+}
 
 export const SMALL_MODEL_PRESETS: Record<LiveProvider, string> = {
   openai: "gpt-4o-mini",
@@ -160,6 +193,8 @@ async function runOfflineNativeTask(
   let distractorHits = 0;
   let paramIssues = 0;
 
+  const taskRequiredTools = new Set(task.requiredTools);
+  const calledTools: string[] = [];
   const toolResults: unknown[] = [];
   const start = performance.now();
 
@@ -174,7 +209,8 @@ async function runOfflineNativeTask(
     }
 
     llmToolCalls += 1;
-    const audit = validateToolCall(step.tool, step.args, upstreamSchemaMap, CORE_TOOL_NAMES);
+    calledTools.push(step.tool);
+    const audit = validateToolCall(step.tool, step.args, upstreamSchemaMap, taskRequiredTools);
     if (audit.toolExists) validNames += 1;
     if (audit.validParams) validParams += 1;
     if (audit.isDistractor) distractorHits += 1;
@@ -196,7 +232,7 @@ async function runOfflineNativeTask(
 
   const totalMs = performance.now() - start;
   const answer = task.expectedAnswer;
-  const passed = task.verify(answer);
+  const passed = task.verify(answer, { calledTools });
   const llmContextReturnBytes = upstreamRawBytes;
   const simLlmMs = estimateOfflineLlmDurationMs(llmTurns, cumulativeInputTokens, outputTokens);
 
@@ -223,6 +259,7 @@ async function runOfflineNativeTask(
     searchCalls: 0,
     emptySearchCalls: 0,
     searchHitRate: 1,
+    searchFullRecall: 1,
     schemaErrors,
     upstreamRawBytes,
     llmContextReturnBytes,
@@ -255,6 +292,7 @@ async function runOfflineSmodeTask(
   let historyTokens = 0;
   let schemaErrors = 0;
 
+  const taskRequiredTools = new Set(task.requiredTools);
   const start = performance.now();
 
   // Turn 1: search
@@ -269,8 +307,11 @@ async function runOfflineSmodeTask(
     typeof searchUnwrapped.parsed === "string"
       ? searchUnwrapped.parsed
       : JSON.stringify(searchUnwrapped.parsed);
-  const offlineSearchEmpty = searchText.includes("No matching tools found");
-  const offlineSearchHit = task.requiredTools.some((rt) => searchText.includes(rt));
+  const offlineSearchEmpty = isEmptySearchResult(searchText);
+  const offlineDiscoveredCount = task.requiredTools.filter((rt) => searchText.includes(rt)).length;
+  const offlineSearchHit = offlineDiscoveredCount > 0;
+  const offlineSearchFullRecall =
+    task.requiredTools.length > 0 ? offlineDiscoveredCount / task.requiredTools.length : 1;
   historyTokens += estimateTokens(JSON.stringify(searchArgs)) + estimateTokens(searchText);
 
   // Turn 2: execute in QuickJS WASM sandbox
@@ -302,18 +343,21 @@ async function runOfflineSmodeTask(
     };
   };
 
-  if (!execPayload.ok || execUnwrapped.isError) {
+  const execFailed = !execPayload.ok || execUnwrapped.isError;
+  if (execFailed) {
     schemaErrors += 1;
   }
 
   const upstreamDetails = execPayload._meta?.toolCallDetails ?? [];
+  const calledTools: string[] = [];
   let validNames = 0;
   let validParams = 0;
   let distractorHits = 0;
   let paramIssues = 0;
 
   for (const call of upstreamDetails) {
-    const audit = validateToolCall(call.tool, call.args, upstreamSchemaMap, CORE_TOOL_NAMES);
+    calledTools.push(call.tool);
+    const audit = validateToolCall(call.tool, call.args, upstreamSchemaMap, taskRequiredTools);
     if (audit.toolExists) validNames += 1;
     if (audit.validParams) validParams += 1;
     if (audit.isDistractor) distractorHits += 1;
@@ -340,7 +384,7 @@ async function runOfflineSmodeTask(
     mode: "smode",
     modelLabel: "offline-protocol",
     toolCount,
-    passed: Boolean(execPayload.ok) && task.verify(execPayload.result),
+    passed: Boolean(execPayload.ok) && task.verify(execPayload.result, { calledTools }),
     initialSchemaTokens: schemaTokens,
     initialSchemaBytes: schemaBytes,
     cumulativeInputTokens,
@@ -355,9 +399,14 @@ async function runOfflineSmodeTask(
     distractorHitRate: upstreamDetails.length > 0 ? distractorHits / auditedCount : 0,
     paramValidationIssues: paramIssues,
     searchCalls: 1,
+    searchCallsByDetail: { toc: 0, signatures: 1, summary: 0, schema: 0 },
     emptySearchCalls: offlineSearchEmpty ? 1 : 0,
     searchHitRate: offlineSearchHit ? 1 : 0,
+    searchFullRecall: offlineSearchFullRecall,
     searchQueries: [task.smodeSearchQuery],
+    turnsToFirstExecute: 2,
+    executeCalls: 1,
+    executeErrors: execFailed ? 1 : 0,
     schemaErrors,
     upstreamRawBytes,
     llmContextReturnBytes,
@@ -644,14 +693,12 @@ async function runLiveTask(
   const schemaTokens = estimateTokens(schemaJson);
   const schemaBytes = Buffer.byteLength(schemaJson, "utf8");
   const exposedToolMap = buildToolSchemaMap(exposedTools);
+  const taskRequiredTools = new Set(task.requiredTools);
 
   const messages: Array<Record<string, unknown>> = [
     {
       role: "system",
-      content:
-        mode === "smode"
-          ? "You have `search` and `execute` tools. First use `search` to inspect `mcp.<server>.<tool>` signatures, then use `execute` to run JS in the sandbox and return only the required JSON. Reply with ONLY the final JSON value."
-          : "Use the available MCP tools to solve the user's request. Reply with ONLY the final JSON value.",
+      content: buildLiveSystemPrompt(mode, client.getInstructions()),
     },
     { role: "user", content: task.prompt },
   ];
@@ -678,7 +725,13 @@ async function runLiveTask(
   let searchCalls = 0;
   let emptySearchCalls = 0;
   let hitSearchCalls = 0;
+  const searchCallsByDetail: SearchDetailCounts = { toc: 0, signatures: 0, summary: 0, schema: 0 };
+  const discoveredRequiredTools = new Set<string>();
   const searchQueries: string[] = [];
+  const calledTools: string[] = [];
+  let turnsToFirstExecute: number | null = null;
+  let executeCalls = 0;
+  let executeErrors = 0;
 
   const start = performance.now();
 
@@ -729,7 +782,8 @@ async function runLiveTask(
 
       if (mode === "native") {
         auditedCalls += 1;
-        const audit = validateToolCall(tc.name, tc.args, upstreamSchemaMap, CORE_TOOL_NAMES);
+        calledTools.push(tc.name);
+        const audit = validateToolCall(tc.name, tc.args, upstreamSchemaMap, taskRequiredTools);
         if (audit.toolExists) validNameCalls += 1;
         if (audit.validParams) validParamCalls += 1;
         if (audit.isDistractor) distractorCalls += 1;
@@ -761,18 +815,36 @@ async function runLiveTask(
           searchMs += callDur;
           llmContextReturnBytes += rawBytes;
           searchCalls += 1;
-          const q = typeof tc.args.query === "string" ? tc.args.query : "";
+          searchCallsByDetail[extractSearchDetail(tc.args)] += 1;
+          const q =
+            typeof tc.args.query === "string"
+              ? tc.args.query
+              : Array.isArray(tc.args.queries)
+                ? tc.args.queries.filter((item): item is string => typeof item === "string").join(" | ")
+                : "";
           searchQueries.push(q);
           const sText = typeof parsed === "string" ? parsed : JSON.stringify(parsed);
-          if (sText.includes("No matching tools found")) {
+          if (isEmptySearchResult(sText)) {
             emptySearchCalls += 1;
           }
-          if (task.requiredTools.some((rt) => sText.includes(rt))) {
+          let matchedAny = false;
+          for (const rt of task.requiredTools) {
+            if (sText.includes(rt)) {
+              discoveredRequiredTools.add(rt);
+              matchedAny = true;
+            }
+          }
+          if (matchedAny) {
             hitSearchCalls += 1;
           }
         } else if (tc.name === "execute") {
+          if (turnsToFirstExecute === null) {
+            turnsToFirstExecute = llmTurns;
+          }
+          executeCalls += 1;
           sandboxMs += callDur;
           const payload = (parsed ?? {}) as {
+            ok?: boolean;
             _meta?: {
               upstreamLatencyMs?: number;
               toolCallsCount?: number;
@@ -784,10 +856,14 @@ async function runLiveTask(
               }>;
             };
           };
+          if (isError || payload.ok === false) {
+            executeErrors += 1;
+          }
           const details = payload._meta?.toolCallDetails ?? [];
           for (const d of details) {
             auditedCalls += 1;
-            const audit = validateToolCall(d.tool, d.args, upstreamSchemaMap, CORE_TOOL_NAMES);
+            calledTools.push(d.tool);
+            const audit = validateToolCall(d.tool, d.args, upstreamSchemaMap, taskRequiredTools);
             if (audit.toolExists) validNameCalls += 1;
             if (audit.validParams) validParamCalls += 1;
             if (audit.isDistractor) distractorCalls += 1;
@@ -838,6 +914,12 @@ async function runLiveTask(
   const totalMs = performance.now() - start;
   const pricing = resolvePricingForModel(provider, model);
   const denom = Math.max(1, auditedCalls);
+  const searchFullRecall =
+    mode === "smode"
+      ? task.requiredTools.length > 0
+        ? discoveredRequiredTools.size / task.requiredTools.length
+        : 1
+      : 1;
 
   return {
     taskId: task.id,
@@ -845,7 +927,7 @@ async function runLiveTask(
     mode,
     modelLabel: model,
     toolCount,
-    passed: task.verify(finalAnswer),
+    passed: task.verify(finalAnswer, { calledTools }),
     initialSchemaTokens: schemaTokens,
     initialSchemaBytes: schemaBytes,
     cumulativeInputTokens,
@@ -859,9 +941,11 @@ async function runLiveTask(
     distractorHitRate: auditedCalls > 0 ? distractorCalls / denom : 0,
     paramValidationIssues: paramIssues,
     searchCalls,
+    ...(mode === "smode" ? { searchCallsByDetail } : {}),
     emptySearchCalls,
     searchHitRate: mode === "smode" && searchCalls > 0 ? hitSearchCalls / searchCalls : mode === "smode" ? 0 : 1,
-    ...(mode === "smode" ? { searchQueries } : {}),
+    searchFullRecall,
+    ...(mode === "smode" ? { searchQueries, turnsToFirstExecute, executeCalls, executeErrors } : {}),
     schemaErrors,
     upstreamRawBytes,
     llmContextReturnBytes,
