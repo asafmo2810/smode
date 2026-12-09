@@ -31,6 +31,7 @@ import {
 } from "../upstream/toc.js";
 
 export type SearchMode = "lexical" | "hybrid";
+export type TocMode = "toc" | "flat";
 
 export interface SmodeServerOptions {
   registryPath?: string;
@@ -39,6 +40,7 @@ export interface SmodeServerOptions {
   connectTimeoutMs?: number;
   callTimeoutMs?: number;
   searchMode?: SearchMode;
+  tocMode?: TocMode;
   hybridSearch?: HybridSearchOptions;
   tocEnricher?: TocEnricher;
   tocCachePath?: string | null;
@@ -192,6 +194,30 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
     return upstream.getPrompt(request.params.name, request.params.arguments);
   });
 
+  const formatCapabilitySummary = async (
+    tools: Awaited<ReturnType<UpstreamManager["discoverAllTools"]>>["tools"],
+    statuses: Awaited<ReturnType<UpstreamManager["discoverAllTools"]>>["statuses"],
+  ): Promise<string> => {
+    if (options.tocMode === "flat") {
+      return statuses
+        .map((s) =>
+          s.status === "connected"
+            ? `- ${s.jsName} (${s.toolCount} tools)`
+            : `- ${s.jsName} (${s.status})`,
+        )
+        .join("\n");
+    }
+    const enricher = resolveTocEnricher();
+    if (enricher) {
+      const enriched = await buildEnrichedServerTocSummary(tools, statuses, {
+        enricher,
+        cachePath: options.tocCachePath,
+      });
+      return enriched.summary;
+    }
+    return buildServerCapabilitySummary(tools, statuses);
+  };
+
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     if (cachedCapabilitySummary === null && serverMappings.length > 0) {
       let raceTimer: NodeJS.Timeout | undefined;
@@ -204,16 +230,7 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
           }),
         ]);
         if (res) {
-          const enricher = resolveTocEnricher();
-          if (enricher) {
-            const enriched = await buildEnrichedServerTocSummary(res.tools, res.statuses, {
-              enricher,
-              cachePath: options.tocCachePath,
-            });
-            cachedCapabilitySummary = enriched.summary;
-          } else {
-            cachedCapabilitySummary = buildServerCapabilitySummary(res.tools, res.statuses);
-          }
+          cachedCapabilitySummary = await formatCapabilitySummary(res.tools, res.statuses);
         }
       } catch {
         // fall back to configured server names
@@ -262,7 +279,7 @@ export async function createSmodeServer(options: SmodeServerOptions): Promise<{
 
       const { tools, statuses } = await upstream.discoverAllTools(targetServer);
       if (!cachedCapabilitySummary && !targetServer) {
-        cachedCapabilitySummary = buildServerCapabilitySummary(tools, statuses);
+        cachedCapabilitySummary = await formatCapabilitySummary(tools, statuses);
       }
 
       const searchQuery = {
